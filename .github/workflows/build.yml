@@ -18,6 +18,8 @@ jobs:
   build:
     needs: test
     strategy:
+      # GHCR can reject concurrent manifest pushes with "denied".
+      max-parallel: 1
       matrix:
         include:
           - {arch: amd64, runner: ubuntu-latest}
@@ -39,4 +41,9 @@ jobs:
             --label "io.hass.type=addon" \
             --label "io.hass.arch=${{ matrix.arch }}" \
             -t "$image" kokoro
-          docker push "$image"
+          for attempt in 1 2 3; do
+            if docker push "$image"; then exit 0; fi
+            echo "Push misslyckades (försök $attempt), försöker igen om 15 s..."
+            sleep 15
+          done
+          exit 1
