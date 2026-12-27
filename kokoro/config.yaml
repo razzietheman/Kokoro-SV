@@ -1,0 +1,68 @@
+name: Kokoro SV TTS
+version: "1.0.32"
+slug: kokoro
+description: >-
+  Lokal svensk text-till-tal (TTS) med Kokoro-82M och 12 svenska röster.
+  Exponeras för Home Assistant Assist via Wyoming-protokollet och har en
+  inbyggd webbpanel för att testa röster.
+url: https://github.com/razzietheman/Kokoro-SV
+arch:
+  - amd64
+  - aarch64
+startup: services
+init: true
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:microphone
+panel_title: Kokoro SV TTS
+ports:
+  10200/tcp: 10200
+  8099/tcp: null
+ports_description:
+  10200/tcp: Wyoming TTS (används av Home Assistant Assist)
+  8099/tcp: Webbpanel (valfritt, Ingress används normalt)
+webui: http://[HOST]:[PORT:8099]
+watchdog: tcp://[HOST]:[PORT:8099]
+options:
+  default_voice: Stina
+  addon_controls_voice: true
+  chime: true
+  chime_volume: 0.5
+  night_mode: false
+  night_start: "22:00"
+  night_end: "07:00"
+  night_volume: 0.4
+  night_chime: false
+  speed: 1.0
+  sentence_silence: 0.12
+  torch_threads: 4
+  voices_repo: Joakim/kokoro-sv-voices
+  log_level: info
+  pronunciation: []
+schema:
+  default_voice: str
+  addon_controls_voice: bool
+  chime: bool
+  chime_volume: float
+  night_mode: bool
+  night_start: str
+  night_end: str
+  night_volume: float
+  night_chime: bool
+  speed: float
+  sentence_silence: float
+  torch_threads: int
+  voices_repo: str
+  log_level: str
+  pronunciation:
+    - str
+environment:
+  HF_HOME: /data/hf-cache
+  TORCH_HOME: /data/torch-cache
+  PYTHONUNBUFFERED: "1"
+host_network: false
+stage: experimental
+backup_exclude:
+  - hf-cache
+  - tts-cache

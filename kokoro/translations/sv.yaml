@@ -1,0 +1,45 @@
+configuration:
+  default_voice:
+    name: Standardröst
+    description: Röst som används när Home Assistant inte anger någon röst.
+  addon_controls_voice:
+    name: Add-onet styr Assist-rösten
+    description: Annonsera endast standardrösten till Home Assistant så att ändring i webbpanelen automatiskt byter röst i Assist.
+  chime:
+    name: Pling före uppläsning
+    description: Spela ett kort pling innan talet börjar så att du får direkt återkoppling medan första meningen syntetiseras.
+  chime_volume:
+    name: Plingvolym
+    description: Volym på plinget (0.0–1.0).
+  night_mode:
+    name: Nattläge
+    description: Sänk TTS-volymen under ett nattintervall.
+  night_start:
+    name: Nattläge börjar
+    description: Starttid för nattläge (TT:MM).
+  night_end:
+    name: Nattläge slutar
+    description: Sluttid för nattläge (TT:MM). Kan vara tidigare än start för att passera midnatt.
+  night_volume:
+    name: Nattvolym
+    description: Volymskala under nattläge (0.05–1.0).
+  night_chime:
+    name: Pling på natten
+    description: Behåll plinget aktiverat under nattläge.
+  speed:
+    name: Taltempo
+    description: Uppspelningstempo (0.5–2.0).
+  sentence_silence:
+    name: Paus mellan meningar
+    description: Paus i sekunder mellan meningar.
+  torch_threads:
+    name: CPU-trådar
+    description: Antal CPU-trådar för PyTorch.
+  voices_repo:
+    name: Röstrepository
+    description: Hugging Face-repository med Kokoro SV-röster och vikter.
+  log_level:
+    name: Loggnivå
+  pronunciation:
+    name: Uttalslista
+    description: "En rad per ord: ord=uttal."

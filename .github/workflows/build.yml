@@ -1,0 +1,42 @@
+name: Build add-on image
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install numpy flask==3.1.0 wyoming==1.12.0 pytest
+      - run: pytest -q kokoro/tests
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        run: |
+          version=$(sed -n 's/^version: "\(.*\)"/\1/p' kokoro/config.yaml)
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kokoro-sv-${{ matrix.arch }}:$version"
+          docker build \
+            --label "io.hass.version=$version" \
+            --label "io.hass.type=addon" \
+            --label "io.hass.arch=${{ matrix.arch }}" \
+            -t "$image" kokoro
+          docker push "$image"

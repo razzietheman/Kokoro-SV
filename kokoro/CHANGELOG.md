@@ -1,0 +1,178 @@
+# Changelog
+
+## 1.0.32
+
+- Robustare inläsning av sparade panelöverskrivningar och visning av «–» om RAM/cache inte kan mätas.
+- README och dokumentation anpassade för publicering på GitHub.
+
+## 1.0.31
+
+- RAM visas i GB som i Home Assistant. Cachen visas i MB upp till 1 GB. Svenskt decimalkomma.
+
+## 1.0.30
+
+- Tog bort knappen Uppdatera i panelens sidhuvud. Status uppdateras ändå var femte sekund.
+
+## 1.0.29
+
+- Knapp i panelen: Sök modelluppdatering. Hämtar nya filer och laddar om modellen.
+- Cachenyckeln innehåller modellfilernas revision.
+- Alla modell- och röstfiler hämtas vid start, så nya röster syns direkt.
+
+## 1.0.28
+
+- RAM-rutan räknar bort inaktiv filcache (`inactive_file` i `memory.stat`).
+- RAM-testet läser inte längre testmaskinens egna cgroup-filer.
+
+## 1.0.27
+
+- Knappen **Töm TTS-cache** bredvid »Spara inställningar« rensar cachen på disk (med bekräftelse), nollställer cache-räknarna och uppdaterar prestandarutorna direkt.
+
+## 1.0.26
+
+- RAM-rutan läser nu containerns cgroup-minne (samma källa som HA:s add-onsida), med fallback till processens VmRSS om cgroup-filen saknas. Etiketten visar «RAM (add-on)» respektive «RAM (Kokoro, process)».
+
+## 1.0.25
+
+- Temaknapp i statusrutan: **Följ HA** (standard, läser HA:s ljusa/mörka tema och accentsfärg), **Blått** (tidigare utseende), **Mörkt** och **Ljust**.
+- Valet sparas i webbläsaren och följer ändringar i HA-temat i realtid.
+
+## 1.0.24
+
+- Loggar ljudlängd och RTF **efter** tystnadstrimning, så siffrorna matchar ljudet som faktiskt spelas upp.
+- Standardtempo kan nu ändras och sparas i webbpanelen.
+- README: `pronunciation` i inställningstabellen och notis om omstart för add-on-inställningar.
+- Tog bort `build.yaml` igen och rensade `__pycache__`.
+- Test för att RTF beräknas på trimmat ljud.
+
+## 1.0.23
+
+- Ändringar i add-on-konfigurationen gäller även efter att webbpanelen sparat.
+- Ingen meningspaus vid kommat där första meningen delas.
+- Textgränsen är höjd till 5000 tecken och kapning loggas.
+- Datum, klockslag, minus, procent, enheter och förkortningar skrivs ut före syntes.
+- Ny inställning `pronunciation` (ord=uttal).
+- Röst och tempo per anrop: `[röst=Klara tempo=0.9] Text`.
+- Cachenyckeln innehåller kokoro-sv-versionen. Strömningsläget nollställs vid fel.
+- Tester och arbetsflöde för färdigbyggd image.
+
+## 1.0.22
+
+- Tystnad i början och slutet av varje syntetiserad del klipps bort, så pauserna styrs av »Paus mellan meningar«.
+
+## 1.0.21
+
+- Nattläge/plingsinställningar finns nu även i HA add-on-konfigurationen (options/schema + översättningar).
+- `torch_threads` fallbackar till standard (4) vid ogiltigt värde.
+- Tog bort oanvänd `build.yaml` (Dockerfile används).
+- README uppdaterad med nya inställningar och funktioner.
+
+## 1.0.20
+
+- Webbpanelen körs med `waitress` (fallback till Flask) istället för Flask dev-server.
+- `/prewarm` är "snäll": hoppar över om syntes redan pågår, så Assist inte blockeras.
+- Cache-hit uppdaterar mtime max en gång per dygn för mindre skrivslitage på flash/SD.
+- Låset tas per saknad cache-mening (med dubbelkoll) så cache-hit inte blockerar i onödan.
+
+## 1.0.19
+
+- Döljer ofarliga torch-varningar från upstream (`dropout`/`weight_norm`) och Werkzeug-devserverns banner i loggen.
+
+## 1.0.18
+
+- Input-fältet för »Paus mellan meningar (s)« fyller nu exakt etikettens bredd, så högerkanten ligger precis under `(s)`.
+
+## 1.0.17
+
+- Kompakta fältbredder för »Standardröst« (150 px) och »Paus mellan meningar (s)« (110 px) i en flex-rad, så de ligger tajt bredvid varandra till vänster utan att sträckas över kortet.
+
+## 1.0.16
+
+- Några pixlar bredare panel (620 px) och bredare kolumn för »Paus mellan meningar (s)« så etiketten ryms på en rad.
+
+## 1.0.15
+
+- Snävare panelbredd (600 px) så alla kort slutar strax efter »Paus mellan meningar (s)« utan död yta till höger.
+- Prestandarutornas 3×2-grid fyller kortet helt ut i högerkanten.
+
+## 1.0.14
+
+- Ljust/mörkt läge i webbpanelen följer systemtemat.
+- Tydligare spara-meddelande och »Testhastighet« i testkortet.
+- Pling- och nattfält inaktiveras när funktionen är av.
+- Aktiv Assist-röst visas i statuskortet.
+- Hjälpen för Home Assistant-anslutning gömd i utfällbar ruta; en enda statuspoll.
+- Översättningar för `chime` och `chime_volume`.
+
+## 1.0.13
+
+- Kompaktare rutor under Prestanda.
+
+## 1.0.12
+
+- Kompaktare fält i inställningarna.
+- Textrutan håller sig inom kortet.
+
+## 1.0.11
+
+- Prestanda visas i tre kolumner (två på smala skärmar).
+
+## 1.0.10
+
+- Modeller som redan finns laddas inte ner, och loggen säger det.
+- Luftigare inställningar med en spara-knapp och separat statuskort.
+
+## 1.0.9
+
+- Meningscachen sparas på disk och överlever omstart.
+- Nattläge med inställbar tid och volym.
+- Statusrad i webbpanelen.
+- Modeller och cache ingår inte i säkerhetskopior.
+
+## 1.0.8
+
+- Lägre minnesanvändning: frigör minne efter syntes och begränsar cachar.
+
+## 1.0.7
+
+- Pling före uppläsning, med av/på och volym i webbpanelen.
+
+## 1.0.6
+
+- Cache för redan syntetiserade meningar.
+- POST /prewarm förbereder en text i förväg.
+- Lång första mening delas vid komma för snabbare start.
+
+## 1.0.5
+
+- Strömmande TTS: varje mening spelas upp så fort den är klar.
+- Röstens modell laddas och värms upp vid start.
+- 4 CPU-trådar som standard; värdet styrs bara av add-on-konfigurationen.
+- Loggar syntestid per mening.
+
+## 1.0.4
+- New option `addon_controls_voice` (default true): only the selected default voice is
+  advertised as installed to Home Assistant's Wyoming integration, and any voice stored
+  in the Assist pipeline is ignored. Changing the voice in the add-on panel now switches
+  the Assist voice automatically (HA refreshes Wyoming info every 30 s).
+- Web panel checkbox to enable/disable this behavior.
+
+## 1.0.3
+- Include the voice name in Wyoming voice descriptions so Home Assistant's Assist
+  voice selector shows distinguishable names (e.g. "Stina – kvinnlig, mest uttrycksfull").
+
+## 1.0.2
+- Fix web panel under Home Assistant Ingress: API URLs now respect `X-Forwarded-Prefix`
+  (or legacy `X-Ingress-Path`), so status and voice lists load and the test/save buttons work.
+
+## 1.0.1
+- Fix build on Supervisor 2026.04+: set base image directly in Dockerfile (`python:3.12-slim-bookworm`)
+  and remove deprecated `build.yaml` and `advanced` config field.
+- Use `init: true` (base image has no S6 overlay).
+
+## 1.0.0
+- Initial release: local Swedish TTS with `kokoro-sv` (Kokoro-82M + neural Swedish G2P).
+- Wyoming TTS server on port 10200 for Home Assistant Assist (12 Swedish voices, language `sv`).
+- Ingress web control panel on port 8099 for testing voices and changing default settings.
+- OpenAI-compatible `/v1/audio/speech` endpoint.
+- CPU-only PyTorch to keep the add-on small and fast on HA OS.

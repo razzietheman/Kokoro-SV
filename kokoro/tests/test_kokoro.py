@@ -1,0 +1,204 @@
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from wyoming.tts import Synthesize
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "app"))
+import kokoro_tts as k  # noqa: E402
+from textnorm import SENTENCE_END, normalize, parse_pronunciations  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(k, "OPTIONS_FILE", tmp_path / "options.json")
+    monkeypatch.setattr(k, "SETTINGS_FILE", tmp_path / "settings.json")
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("den 24 december", "den tjugofjärde december"),
+        ("den 1:a maj", "den första maj"),
+        ("klockan 08:53", "klockan 8 53"),
+        ("kl. 09:05 och 15:00", "klockan 9 noll 5 och 15"),
+        ("-0,1 grader, sidan 3-5", "minus 0,1 grader, sidan 3-5"),
+        ("95% och 2 m/s", "95 procent och 2 meter per sekund"),
+    ],
+)
+def test_normalize(text, expected):
+    assert normalize(text) == expected
+
+
+def test_pronunciation_and_abbreviations():
+    pairs = parse_pronunciations(["Skövde=Sjövde", "trasig"])
+    assert normalize("I Skövde.", pairs) == "I Sjövde."
+    assert SENTENCE_END.split("Frukt, t.ex. äpplen. Klart.") == [
+        "Frukt, t.ex. äpplen.",
+        "Klart.",
+    ]
+
+
+def test_config_change_wins_over_panel():
+    k.OPTIONS_FILE.write_text(json.dumps({"sentence_silence": 0.5}))
+    engine = k.KokoroEngine(k.load_settings())
+    engine.update_settings({**engine.settings, "chime": False})
+    assert k.load_settings()["chime"] is False
+    k.OPTIONS_FILE.write_text(json.dumps({"sentence_silence": 0.2}))
+    assert k.load_settings()["sentence_silence"] == 0.2
+    assert k.load_settings()["chime"] is False
+
+
+def test_legacy_settings_file_is_migrated():
+    k.SETTINGS_FILE.write_text(json.dumps({**k.DEFAULT_SETTINGS, "speed": 1.2}))
+    assert set(k.load_overrides(k.load_options())) == {"speed"}
+
+
+def test_night_over_midnight():
+    settings = {**k.DEFAULT_SETTINGS, "night_mode": True}
+    assert k.is_night(settings, "23:00") and k.is_night(settings, "06:59")
+    assert not k.is_night(settings, "12:00")
+
+
+def test_trim_silence():
+    data = np.zeros(72000, dtype="<i2")
+    data[24000:48000] = 5000
+    assert len(k.trim_silence(data.tobytes())) / 48000 == pytest.approx(1.16, abs=0.01)
+
+
+def test_call_tag():
+    assert k.split_call_tag("[röst=klara tempo=0,9] Hej") == ("Hej", "Klara", 0.9)
+    assert k.split_call_tag("[sic] Hej") == ("[sic] Hej", None, None)
+
+
+def test_no_pause_at_comma_cut_and_tag_applies_to_all():
+    calls, audio = [], []
+
+    class Engine:
+        status = "ready"
+        settings = {**k.DEFAULT_SETTINGS, "sentence_silence": 1.0, "chime": False}
+
+        def synthesize_pcm(self, text, voice, speed):
+            calls.append((text, voice, speed))
+            return b"\1\0" * 10
+
+    handler = object.__new__(k.KokoroHandler)
+    handler.engine = Engine()
+    handler._streaming, handler._sent, handler._buffer = False, 0, ""
+
+    async def write_event(event):
+        pass
+
+    async def write_audio(pcm):
+        audio.append(len(pcm))
+
+    handler.write_event, handler._write_audio = write_event, write_audio
+    text = "[röst=Klara] Det här är en lång första mening, som delas i två delar. Slut."
+    asyncio.run(handler.handle_event(Synthesize(text=text).event()))
+    assert [c[1] for c in calls] == ["Klara"] * 3
+    assert audio == [0, 20, 20, 48020]
+
+
+def test_rtf_uses_trimmed_audio_length(caplog, tmp_path):
+    import logging
+
+    engine = k.KokoroEngine({**k.DEFAULT_SETTINGS, "sentence_silence": 0})
+    engine.cache_dir = tmp_path / "tts-cache"
+    # 4 s of audio where only the last 0.5 s is audible; trim_silence keeps ~0.66 s.
+    audio = np.zeros(k.SAMPLE_RATE * 4, dtype=np.float32)
+    audio[-k.SAMPLE_RATE // 2 :] = 0.5
+    engine._tts = type("TTS", (), {"synthesize": lambda self, *a, **kw: audio})()
+
+    with caplog.at_level(logging.INFO, logger="kokoro-addon"):
+        pcm = engine.synthesize_pcm("Hej")
+
+    logged = [r.message for r in caplog.records if "Syntes:" in r.message and "RTF" in r.message]
+    assert logged and "0.6 s ljud" in logged[0], logged
+    assert len(pcm) / (k.SAMPLE_RATE * k.SAMPLE_WIDTH) == pytest.approx(0.58, abs=0.05)
+
+
+def test_container_memory_prefers_cgroup_and_rejects_host_cgroup(monkeypatch, tmp_path):
+    status = tmp_path / "status"
+    status.write_text("VmRSS:\t 1000000 kB\n")
+    proc_cgroup = tmp_path / "cgroup"
+    proc_cgroup.write_text("0::/\n")
+    mem = tmp_path / "memory.current"
+    mem.write_text(str(2 * 1024**3))
+
+    stat = tmp_path / "memory.stat"
+    stat.write_text("anon 1\ninactive_file 0\n")
+
+    orig_read = k.Path.read_text
+
+    def fake_read(self, *args, **kwargs):
+        paths = {
+            "/proc/self/status": status,
+            "/proc/self/cgroup": proc_cgroup,
+            "/sys/fs/cgroup/memory.current": mem,
+            "/sys/fs/cgroup/memory.stat": stat,
+        }
+        # Läs aldrig testmaskinens riktiga cgroup-filer
+        if str(self).startswith(("/sys/", "\\sys\\")) and str(self) not in paths:
+            raise FileNotFoundError(self)
+        target = paths.get(str(self), self)
+        return orig_read(target, *args, **kwargs)
+
+    monkeypatch.setattr(k.Path, "read_text", fake_read)
+    assert k.container_memory_mb() == (2048, "cgroup")
+
+    # Inaktiv filcache räknas bort
+    stat.write_text(f"inactive_file {512 * 1024**2}\n")
+    assert k.container_memory_mb() == (1536, "cgroup")
+
+    # Hostens cgroup (12 GiB) ska inte visas som add-onets minne.
+    mem.write_text(str(12 * 1024**3))
+    assert k.container_memory_mb() == (977, "rss")
+
+
+def test_clear_cache(tmp_path):
+    engine = k.KokoroEngine(k.DEFAULT_SETTINGS)
+    engine.cache_dir = tmp_path / "tts-cache"
+    engine.cache_dir.mkdir()
+    (engine.cache_dir / "a.pcm").write_bytes(b"\1\0")
+    (engine.cache_dir / "b.pcm").write_bytes(b"\2\0")
+    (engine.cache_dir / "c.tmp").write_bytes(b"\3\0")
+    engine.hits, engine.misses = 3, 2
+    assert engine.clear_cache() == {"removed": 2}
+    assert list(engine.cache_dir.iterdir()) == []
+    assert (engine.hits, engine.misses) == (0, 0)
+
+
+def test_model_update_reloads_only_on_change(tmp_path, monkeypatch):
+    engine = k.KokoroEngine(k.load_settings())
+    engine.status, engine._tts = "ready", "gammal"
+    content = {"kokoro_sv.pth": "a"}
+    built = []
+
+    def download(repo, name, online):
+        if name == "voices_manifest.json":
+            path = tmp_path / "manifest.json"
+            path.write_text('{"Stina": {}}')
+            return str(path)
+        return str(tmp_path / f"{name.replace('/', '_')}-{content.get(name, 'x')}")
+
+    monkeypatch.setattr(engine, "_download", download)
+    monkeypatch.setattr(engine, "_repo_online", lambda repo: True)
+    monkeypatch.setattr(engine, "_build_tts", lambda repo, voice: built.append(voice) or "ny")
+
+    engine.revision = engine._sync_files("r", True)[1]
+    before = engine._cache_path("Hej", "Stina", 1.0)
+    engine.update_model()
+    assert not built and engine._tts == "gammal"
+
+    content["kokoro_sv.pth"] = "b"
+    engine.update_model()
+    assert built == ["Stina"] and engine._tts == "ny"
+    assert engine._cache_path("Hej", "Stina", 1.0) != before
+    assert engine.update_state["running"] is False
+
+    monkeypatch.setattr(engine, "_repo_online", lambda repo: False)
+    engine.update_model()
+    assert "Hugging Face" in engine.update_state["message"]
