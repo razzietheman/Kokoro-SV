@@ -13,6 +13,8 @@ Körs på CPU och är tänkt att samexistera med t.ex. ett lokalt Ollama-add-on.
 Add-onet exponeras för **Home Assistant Assist** via Wyoming-protokollet och har en
 inbyggd **webbpanel (Ingress)** för att testa röster, justera inställningar och se prestanda.
 
+![Kokoro SV TTS webbpanel](docs/kokoro-panel.jpg)
+
 ## Funktioner
 
 - **12 svenska röster** (`Alice`, `Anton`, `Björn`, `Ebba`, `Elsa`, `Greta`, `Klara`, `Lars`, `Nils`, `Oskar`, `Stina`, `Viktor`) med namn/kön/roll-beskrivningar i Assist-röstväljaren.
