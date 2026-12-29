@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.33
+
+- Minskar onödigt minnestryck: `torch.inference_mode()`, `torch.set_grad_enabled(False)`, `set_num_interop_threads(1)`, `gc.collect()` före `malloc_trim`, `MALLOC_TRIM_THRESHOLD_=131072` och konsekventa trådgränser för BLAS/OMP.
+- Minne redovisas nu detaljerat i panelen och i startup-loggen (RSS, topp, PSS, anon, filcache) så det går att se vad som faktiskt använder RAM.
+
 ## 1.0.32
 
 - Robustare inläsning av sparade panelöverskrivningar och visning av «–» om RAM/cache inte kan mätas.

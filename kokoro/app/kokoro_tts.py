@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import gc
 import hashlib
 import importlib.metadata
 import io
@@ -244,6 +245,7 @@ def chime_pcm(settings: dict[str, Any]) -> bytes:
 
 def release_memory() -> None:
     """Give freed heap memory back to the OS (glibc keeps it otherwise)."""
+    gc.collect()
     try:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except (OSError, AttributeError):
@@ -264,18 +266,40 @@ def _inactive_file(usage_path: str) -> int:
     return 0
 
 
+def _read_kb(path: str, key: str) -> int | None:
+    try:
+        match = re.search(rf"^{re.escape(key)}:\s+(\d+)", Path(path).read_text(), re.M)
+        return int(match[1]) if match else None
+    except OSError:
+        return None
+
+
+def process_memory_detail() -> dict[str, int | None]:
+    """RSS/peak/heap numbers for diagnosing memory use (MiB)."""
+    fields = {
+        "rss_mb": ("/proc/self/status", "VmRSS"),
+        "rss_peak_mb": ("/proc/self/status", "VmHWM"),
+        "rss_anon_mb": ("/proc/self/status", "RssAnon"),
+        "rss_file_mb": ("/proc/self/status", "RssFile"),
+    }
+    out: dict[str, int | None] = {}
+    for name, (path, key) in fields.items():
+        value = _read_kb(path, key)
+        out[name] = round(value / 1024) if value is not None else None
+    # RssShmem is not present on older kernels; treat as 0 when missing.
+    shmem = _read_kb("/proc/self/status", "RssShmem")
+    out["rss_shmem_mb"] = round(shmem / 1024) if shmem is not None else 0
+    pss = _read_kb("/proc/self/smaps_rollup", "Pss")
+    out["pss_mb"] = round(pss / 1024) if pss is not None else None
+    return out
+
+
 def container_memory_mb() -> tuple[int | None, str]:
     """Add-on memory in MiB, from the same cgroup source as HA's add-on stats.
 
     Falls back to this process's VmRSS when the cgroup file is unavailable.
     """
-    rss_kb: int | None = None
-    try:
-        match = re.search(r"VmRSS:\s+(\d+)", Path("/proc/self/status").read_text())
-        if match:
-            rss_kb = int(match[1])
-    except OSError:
-        pass
+    rss_kb = _read_kb("/proc/self/status", "VmRSS")
 
     cgroup_path = ""
     try:
@@ -413,7 +437,15 @@ class KokoroEngine:
         try:
             import torch
 
-            torch.set_num_threads(int(self.settings["torch_threads"]))
+            threads = max(1, min(16, int(self.settings["torch_threads"])))
+            torch.set_num_threads(threads)
+            try:
+                torch.set_num_interop_threads(1)
+            except RuntimeError:
+                pass
+            torch.set_grad_enabled(False)
+            for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+                os.environ.setdefault(name, str(threads))
 
             repo = str(self.settings["voices_repo"])
             os.environ["KOKORO_SV_VOICES"] = repo
@@ -435,11 +467,16 @@ class KokoroEngine:
             self.status = "ready"
             self.error = None
             self.progress = "Redo"
+            release_memory()
+            mem = process_memory_detail()
             _LOGGER.info(
-                "Kokoro SV redo: %d svenska röster, standardröst=%s, Wyoming port=%d",
+                "Kokoro SV redo: %d svenska röster, standardröst=%s, Wyoming port=%d, RAM rss=%s MiB peak=%s MiB pss=%s MiB",
                 len(self.voices),
                 default_voice,
                 WYOMING_PORT,
+                mem.get("rss_mb"),
+                mem.get("rss_peak_mb"),
+                mem.get("pss_mb"),
             )
         except Exception as err:  # noqa: BLE001
             self.status = "error"
@@ -647,6 +684,7 @@ class KokoroEngine:
             except OSError:
                 pass
         ram_mb, ram_source = container_memory_mb()
+        mem = process_memory_detail()
         return {
             "last": self.last,
             "hits": self.hits,
@@ -655,6 +693,7 @@ class KokoroEngine:
             "cache_mb": round(sum(sizes) / 1024**2, 1),
             "ram_mb": ram_mb,
             "ram_source": ram_source,
+            "memory": mem,
             "time": datetime.now().strftime("%H:%M"),
             "night": is_night(self.settings),
         }
@@ -709,9 +748,18 @@ class KokoroEngine:
                     parts.append(trim_silence(pcm))
                     continue
                 started = time.monotonic()
-                audio = self._tts.synthesize(chunk, voice=chosen, speed=spd)
+                torch = sys.modules.get("torch")
+                ctx = torch.inference_mode() if torch is not None else None
+                if ctx is not None:
+                    ctx.__enter__()
+                try:
+                    audio = self._tts.synthesize(chunk, voice=chosen, speed=spd)
+                finally:
+                    if ctx is not None:
+                        ctx.__exit__(None, None, None)
                 took = time.monotonic() - started
                 pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+                del audio
                 release_memory()
                 self._cache_write(path, pcm)
                 trimmed = trim_silence(pcm)
@@ -1306,6 +1354,7 @@ applyTheme();
   <section class="card">
     <h2>Prestanda</h2>
     <div id="stats"></div>
+    <div class="small muted mt" id="memDetail"></div>
   </section>
 
   <section class="card">
@@ -1422,6 +1471,15 @@ function updateStats(s) {
     tile.append(label, strong);
     return tile;
   }));
+  const m = s.memory || {};
+  const bits = [];
+  if (m.rss_mb != null) bits.push('RSS ' + formatGB(m.rss_mb));
+  if (m.rss_peak_mb != null) bits.push('topp ' + formatGB(m.rss_peak_mb));
+  if (m.pss_mb != null) bits.push('PSS ' + formatGB(m.pss_mb));
+  if (m.rss_anon_mb != null) bits.push('anon ' + formatGB(m.rss_anon_mb));
+  if (m.rss_file_mb != null) bits.push('filcache ' + formatGB(m.rss_file_mb));
+  if (m.rss_shmem_mb != null && m.rss_shmem_mb > 0) bits.push('shmem ' + formatGB(m.rss_shmem_mb));
+  document.getElementById('memDetail').textContent = bits.length ? 'Minne (process): ' + bits.join(' · ') : '';
 }
 
 async function refresh() {

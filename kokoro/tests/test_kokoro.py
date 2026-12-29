@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -202,3 +203,28 @@ def test_model_update_reloads_only_on_change(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "_repo_online", lambda repo: False)
     engine.update_model()
     assert "Hugging Face" in engine.update_state["message"]
+
+
+def test_process_memory_detail(monkeypatch, tmp_path):
+    status = tmp_path / "status"
+    status.write_text(
+        "VmRSS:\t 204800 kB\n"
+        "VmHWM:\t 409600 kB\n"
+        "RssAnon:\t 153600 kB\n"
+        "RssFile:\t  51200 kB\n"
+        "RssShmem:\t      0 kB\n"
+    )
+    rollup = tmp_path / "smaps_rollup"
+    rollup.write_text("Pss:\t 180000 kB\n")
+    monkeypatch.setattr(k, "_read_kb", lambda path, key: (
+        int(re.search(rf"^{key}:\s+(\d+)", (status if path.endswith("status") else rollup).read_text(), re.M)[1])
+        if key in (status if path.endswith("status") else rollup).read_text() else None
+    ))
+    assert k.process_memory_detail() == {
+        "rss_mb": 200,
+        "rss_peak_mb": 400,
+        "rss_anon_mb": 150,
+        "rss_file_mb": 50,
+        "rss_shmem_mb": 0,
+        "pss_mb": 176,
+    }
