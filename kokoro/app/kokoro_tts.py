@@ -252,55 +252,105 @@ def release_memory() -> None:
         pass
 
 
-def compact_g2p_lexicon() -> int:
-    """Store the 812k-word Swedish G2P lexicon as IPA strings, not lists of strings.
+def _compact_phonemize(inst: Any, text: str) -> list[list[str]]:
+    """Same output as upstream g2p_infer.phonemize, with IPA strings in inst.lex."""
+    from g2p_infer import PUNCT, _SENT, _TOK
 
-    Upstream g2p_infer.py loads every word as `ipa.split(" ")`, which costs ~550 MB
-    of small Python objects. Joining into one string per word cuts ~370 MB with
-    unchanged phonemization; only words actually spoken are split back on demand.
+    sentences = [s.strip() for s in _SENT.findall(text) if s.strip()]
+    oov = sorted({
+        t.lower() for s in sentences for t in _TOK.findall(s)
+        if t.isalpha() and t.lower() not in inst.lex
+    })
+    neural = inst._neural(oov)
+    out: list[list[str]] = []
+    for sent in sentences:
+        phon: list[str] = []
+        prev_word = False
+        for t in _TOK.findall(sent):
+            if t.isalpha():
+                w = t.lower()
+                ipa = inst.lex.get(w) or neural.get(w, [])
+                if isinstance(ipa, str):
+                    ipa = ipa.split(" ") if ipa else []
+                if prev_word:
+                    phon.append(" ")
+                phon.extend(ipa)
+                prev_word = True
+            elif t in PUNCT:
+                phon.append(t)
+                prev_word = False
+        if phon:
+            out.append(phon)
+    return out
+
+
+def install_compact_g2p() -> None:
+    """Load the 812k-word Swedish G2P lexicon as IPA strings from the start.
+
+    Upstream g2p_infer.py stores every word as `ipa.split(" ")`, which allocates
+    ~550 MB of tiny Python objects (plus a large transient peak if converted
+    afterwards). Patching the class before the neural G2P is instantiated avoids
+    that peak entirely: ~180 MB for the same lexicon, identical phonemization.
     """
+    g2p = sys.modules.get("nst_g2p")
+    if g2p is None or getattr(g2p, "_compact_patched", False):
+        return
+    vend = str(Path(g2p.__file__).resolve().parent / "g2p")
+    if vend not in sys.path:
+        sys.path.insert(0, vend)
+    from g2p_infer import G2PConfig, G2PTransformer, ROOT, SwedishG2P
+
+    def compact_init(
+        self: Any,
+        model_path: Any = None,
+        lexicon_path: Any = None,
+        custom_path: Any = None,
+        device: str = "cpu",
+    ) -> None:
+        import torch
+
+        self.device = device
+        self.lex = {}
+        lex = ROOT / "data/lexicon.tsv" if lexicon_path is None else Path(lexicon_path)
+        with open(lex, encoding="utf-8") as handle:
+            for line in handle:
+                word, _, ipa = line.rstrip("\n").partition("\t")
+                self.lex[word] = ipa
+        custom = ROOT / "custom_lexicon.tsv" if custom_path is None else Path(custom_path)
+        if custom.exists():
+            for line in open(custom, encoding="utf-8"):
+                line = line.rstrip("\n")
+                if not line or line.startswith("#"):
+                    continue
+                word, _, ipa = line.partition("\t")
+                self.lex[word.lower()] = ipa
+        model = ROOT / "g2p_model.pt" if model_path is None else Path(model_path)
+        ckpt = torch.load(model, map_location=device, weights_only=False)
+        self.char2id = ckpt["vocab"]["char2id"]
+        self.id2phon = {i: p for p, i in ckpt["vocab"]["phon2id"].items()}
+        self.model = G2PTransformer(G2PConfig(**ckpt["cfg"])).to(device)
+        self.model.load_state_dict(ckpt["state_dict"])
+        self.model.eval()
+        self.oov_count = 0
+        self._compact_lex = True
+
+    SwedishG2P.__init__ = compact_init
+    SwedishG2P.phonemize = lambda self, text: _compact_phonemize(self, text)
+    g2p._compact_patched = True
+
+
+def compact_g2p_lexicon() -> int:
+    """Compact a lexicon created before install_compact_g2p() (fallback)."""
     g2p = sys.modules.get("nst_g2p")
     inst = getattr(g2p, "_inst", None) if g2p is not None else None
     lex = getattr(inst, "lex", None)
     if not isinstance(lex, dict) or getattr(inst, "_compact_lex", False):
         return 0
-
-    from g2p_infer import PUNCT, _SENT, _TOK  # vendored by kokoro-sv
-
     inst.lex = {
         word: " ".join(ipa) if isinstance(ipa, list) else ipa
         for word, ipa in lex.items()
     }
-
-    def phonemize(text: str) -> list[list[str]]:
-        sentences = [s.strip() for s in _SENT.findall(text) if s.strip()]
-        oov = sorted({
-            t.lower() for s in sentences for t in _TOK.findall(s)
-            if t.isalpha() and t.lower() not in inst.lex
-        })
-        neural = inst._neural(oov)
-        out: list[list[str]] = []
-        for sent in sentences:
-            phon: list[str] = []
-            prev_word = False
-            for t in _TOK.findall(sent):
-                if t.isalpha():
-                    w = t.lower()
-                    ipa = inst.lex.get(w) or neural.get(w, [])
-                    if isinstance(ipa, str):
-                        ipa = ipa.split(" ") if ipa else []
-                    if prev_word:
-                        phon.append(" ")
-                    phon.extend(ipa)
-                    prev_word = True
-                elif t in PUNCT:
-                    phon.append(t)
-                    prev_word = False
-            if phon:
-                out.append(phon)
-        return out
-
-    inst.phonemize = phonemize
+    inst.phonemize = lambda text: _compact_phonemize(inst, text)
     inst._compact_lex = True
     return len(inst.lex)
 
@@ -590,11 +640,11 @@ class KokoroEngine:
             g2p._inst = None  # reload the G2P files too
         tts = SwedishKokoro(voices_repo=repo)
         tts._load_voice(voice)
+        # Patcha G2P-lexikonet innan det laddas, så list-versionen aldrig skapas.
+        install_compact_g2p()
         # Ladda röstens modell och värm upp G2P nu, inte vid första anropet
         tts.synthesize("Hej, nu värmer jag upp.", voice=voice)
-        words = compact_g2p_lexicon()
-        if words:
-            _LOGGER.info("G2P-lexikon komprimerat: %d ord", words)
+        compact_g2p_lexicon()  # fallback om G2P redan laddats
         release_memory()
         return tts
 

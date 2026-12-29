@@ -1,5 +1,5 @@
 name: Kokoro SV TTS
-version: "1.0.34"
+version: "1.0.35"
 slug: kokoro
 description: >-
   Lokal svensk text-till-tal (TTS) med Kokoro-82M och 12 svenska röster.
