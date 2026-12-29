@@ -228,3 +228,56 @@ def test_process_memory_detail(monkeypatch, tmp_path):
         "rss_shmem_mb": 0,
         "pss_mb": 176,
     }
+
+
+def test_compact_g2p_lexicon_keeps_phonemization(monkeypatch):
+    import types
+
+    g2p_infer = types.ModuleType("g2p_infer")
+    g2p_infer.PUNCT = set(",.!?;:-")
+    g2p_infer._SENT = re.compile(r"[^.!?]+[.!?]?")
+    g2p_infer._TOK = re.compile(r"[a-zåäöA-ZÅÄÖ]+|[,.!?;:\-]")
+    monkeypatch.setitem(sys.modules, "g2p_infer", g2p_infer)
+
+    class FakeInst:
+        def __init__(self):
+            self.lex = {"hej": "h ˈ ɛ j".split(" "), "jag": "j ɑ ː g".split(" ")}
+            self.oov_count = 0
+
+        def _neural(self, words):
+            self.oov_count += len(words)
+            return {w: ["n", "ˈ", "ɛ", "j"] for w in words}
+
+        def phonemize(self, text):
+            sentences = [s.strip() for s in g2p_infer._SENT.findall(text) if s.strip()]
+            oov = sorted({t.lower() for s in sentences for t in g2p_infer._TOK.findall(s)
+                          if t.isalpha() and t.lower() not in self.lex})
+            neural = self._neural(oov)
+            out = []
+            for sent in sentences:
+                phon, prev = [], False
+                for t in g2p_infer._TOK.findall(sent):
+                    if t.isalpha():
+                        ipa = self.lex.get(t.lower()) or neural.get(t.lower(), [])
+                        if prev:
+                            phon.append(" ")
+                        phon.extend(ipa)
+                        prev = True
+                    elif t in g2p_infer.PUNCT:
+                        phon.append(t)
+                        prev = False
+                if phon:
+                    out.append(phon)
+            return out
+
+    inst = FakeInst()
+    nst_g2p = types.ModuleType("nst_g2p")
+    nst_g2p._inst = inst
+    monkeypatch.setitem(sys.modules, "nst_g2p", nst_g2p)
+
+    text = "Hej jag heter CandyTron, och du?"
+    before = inst.phonemize(text)
+    assert k.compact_g2p_lexicon() == 2
+    assert inst.lex == {"hej": "h ˈ ɛ j", "jag": "j ɑ ː g"}
+    assert inst.phonemize(text) == before
+    assert k.compact_g2p_lexicon() == 0  # idempotent

@@ -1,6 +1,6 @@
 # Kokoro SV TTS – lokalt svenskt tal för Home Assistant
 
-![Version](https://img.shields.io/badge/version-1.0.33-blue)
+![Version](https://img.shields.io/badge/version-1.0.34-blue)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Add--on-41BDF5)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![100% local](https://img.shields.io/badge/100%25-local-success)

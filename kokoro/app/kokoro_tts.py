@@ -252,6 +252,59 @@ def release_memory() -> None:
         pass
 
 
+def compact_g2p_lexicon() -> int:
+    """Store the 812k-word Swedish G2P lexicon as IPA strings, not lists of strings.
+
+    Upstream g2p_infer.py loads every word as `ipa.split(" ")`, which costs ~550 MB
+    of small Python objects. Joining into one string per word cuts ~370 MB with
+    unchanged phonemization; only words actually spoken are split back on demand.
+    """
+    g2p = sys.modules.get("nst_g2p")
+    inst = getattr(g2p, "_inst", None) if g2p is not None else None
+    lex = getattr(inst, "lex", None)
+    if not isinstance(lex, dict) or getattr(inst, "_compact_lex", False):
+        return 0
+
+    from g2p_infer import PUNCT, _SENT, _TOK  # vendored by kokoro-sv
+
+    inst.lex = {
+        word: " ".join(ipa) if isinstance(ipa, list) else ipa
+        for word, ipa in lex.items()
+    }
+
+    def phonemize(text: str) -> list[list[str]]:
+        sentences = [s.strip() for s in _SENT.findall(text) if s.strip()]
+        oov = sorted({
+            t.lower() for s in sentences for t in _TOK.findall(s)
+            if t.isalpha() and t.lower() not in inst.lex
+        })
+        neural = inst._neural(oov)
+        out: list[list[str]] = []
+        for sent in sentences:
+            phon: list[str] = []
+            prev_word = False
+            for t in _TOK.findall(sent):
+                if t.isalpha():
+                    w = t.lower()
+                    ipa = inst.lex.get(w) or neural.get(w, [])
+                    if isinstance(ipa, str):
+                        ipa = ipa.split(" ") if ipa else []
+                    if prev_word:
+                        phon.append(" ")
+                    phon.extend(ipa)
+                    prev_word = True
+                elif t in PUNCT:
+                    phon.append(t)
+                    prev_word = False
+            if phon:
+                out.append(phon)
+        return out
+
+    inst.phonemize = phonemize
+    inst._compact_lex = True
+    return len(inst.lex)
+
+
 def _inactive_file(usage_path: str) -> int:
     """Reclaimable file cache in the same cgroup, 0 if it cannot be read."""
     path = Path(usage_path)
@@ -539,6 +592,10 @@ class KokoroEngine:
         tts._load_voice(voice)
         # Ladda röstens modell och värm upp G2P nu, inte vid första anropet
         tts.synthesize("Hej, nu värmer jag upp.", voice=voice)
+        words = compact_g2p_lexicon()
+        if words:
+            _LOGGER.info("G2P-lexikon komprimerat: %d ord", words)
+        release_memory()
         return tts
 
     def start_model_update(self) -> bool:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.34
+
+- Komprimerar den svenska G2P-lexikonen (812 343 ord) från listor av IPA-strängar till sammanfogade strängar: ca 370 MB mindre RAM med identisk fonemisering och oförändrad synteshastighet.
+- Släpper minnet från lexikonkonverteringen via `gc.collect()` + `malloc_trim` vid modellstart och uppdatering.
+
 ## 1.0.33
 
 - Minskar onödigt minnestryck: `torch.inference_mode()`, `torch.set_grad_enabled(False)`, `set_num_interop_threads(1)`, `gc.collect()` före `malloc_trim`, `MALLOC_TRIM_THRESHOLD_=131072` och konsekventa trådgränser för BLAS/OMP.
