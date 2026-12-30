@@ -23,8 +23,12 @@ def _session(path: Path, threads: int) -> ort.InferenceSession:
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = threads
     opts.inter_op_num_threads = 1
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.enable_cpu_mem_arena = False  # give activation memory back after each run
     opts.enable_mem_pattern = False
+    opts.log_severity_level = 3
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
     return ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
 
 
@@ -37,6 +41,7 @@ class OnnxG2P:
         self.lex = Lexicon(root / "lexicon.db")
         self.encoder = _session(root / "g2p_encoder.onnx", threads)
         self.decoder = _session(root / "g2p_decoder.onnx", threads)
+        self.oov_count = 0
 
     def _neural(self, words: list[str]) -> dict[str, list[str]]:
         if not words:
@@ -63,28 +68,34 @@ class OnnxG2P:
             out[word] = [self.id2phon[t] for t in row if t not in (PAD, BOS)]
         return out
 
-    def phonemize(self, text: str) -> str:
+    def phonemize(self, text: str) -> list[list[str]]:
+        """Return list-of-sentences of IPA tokens (same shape as upstream g2p_infer)."""
         sentences = [s.strip() for s in _SENT.findall(text) if s.strip()]
-        words = {t.lower() for s in sentences for t in _TOK.findall(s) if t.isalpha()}
-        known = {w: self.lex.get(w) for w in words}
-        neural = self._neural(sorted(w for w, ipa in known.items() if ipa is None))
-        out = []
+        oov = sorted({
+            t.lower() for s in sentences for t in _TOK.findall(s)
+            if t.isalpha() and self.lex.get(t.lower()) is None
+        })
+        neural = self._neural(oov)
+        self.oov_count += len(oov)
+        out: list[list[str]] = []
         for sentence in sentences:
-            phon, prev_word = [], False
+            phon: list[str] = []
+            prev_word = False
             for tok in _TOK.findall(sentence):
                 if tok.isalpha():
                     word = tok.lower()
-                    ipa = known[word]
+                    ipa = self.lex.get(word)
+                    tokens = neural.get(word, []) if ipa is None else (ipa.split(" ") if ipa else [])
                     if prev_word:
                         phon.append(" ")
-                    phon.append("".join(neural[word] if ipa is None else ipa.split(" ")))
+                    phon.extend(tokens)
                     prev_word = True
                 elif tok in _PUNCT:
                     phon.append(tok)
                     prev_word = False
             if phon:
-                out.append("".join(phon))
-        return " ".join(out)
+                out.append(phon)
+        return out
 
 
 class OnnxSwedishKokoro:
@@ -125,9 +136,14 @@ class OnnxSwedishKokoro:
         pack = self._load_voice(voice)
         ipa = self.g2p(text).replace("ʏ", "y")
         ids = [self.vocab[p] for p in ipa if p in self.vocab][:510]  # model limit
+        if not ids:
+            return np.zeros(1, dtype=np.float32)
+        style = pack[min(len(ids) - 1, len(pack) - 1)].astype(np.float32)
+        if style.ndim == 1:
+            style = style[None, :]
         audio = self._model_for(voice).run(["audio"], {
             "input_ids": np.array([[0, *ids, 0]], dtype=np.int64),
-            "style": pack[len(ids) - 1].astype(np.float32),
+            "style": style,
             "speed": np.array(speed, dtype=np.float32),
         })[0]
         return self._notch(audio)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Fixar trasig svensk G2P i ONNX-backenden: fonemisering returnerade fel format (tecken för tecken) vilket förstörde rösten.
+- Stabilare ONNX Runtime-sessioner (sequential, utan spinning) för lägre CPU-belastning.
+
 ## 1.1.0
 
 - Syntesen körs med ONNX Runtime. PyTorch används bara vid konvertering, i en separat process.
