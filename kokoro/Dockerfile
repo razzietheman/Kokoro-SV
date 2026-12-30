@@ -31,6 +31,9 @@ RUN pip install --no-cache-dir \
         "huggingface_hub" \
         "numpy<3" \
         "scipy" \
+        "onnx" \
+        "onnxruntime" \
+        "attrs" \
         "soundfile" \
         "num2words" \
         "wyoming==1.12.0" \

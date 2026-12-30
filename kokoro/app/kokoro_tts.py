@@ -19,6 +19,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -252,109 +254,6 @@ def release_memory() -> None:
         pass
 
 
-def _compact_phonemize(inst: Any, text: str) -> list[list[str]]:
-    """Same output as upstream g2p_infer.phonemize, with IPA strings in inst.lex."""
-    from g2p_infer import PUNCT, _SENT, _TOK
-
-    sentences = [s.strip() for s in _SENT.findall(text) if s.strip()]
-    oov = sorted({
-        t.lower() for s in sentences for t in _TOK.findall(s)
-        if t.isalpha() and t.lower() not in inst.lex
-    })
-    neural = inst._neural(oov)
-    out: list[list[str]] = []
-    for sent in sentences:
-        phon: list[str] = []
-        prev_word = False
-        for t in _TOK.findall(sent):
-            if t.isalpha():
-                w = t.lower()
-                ipa = inst.lex.get(w) or neural.get(w, [])
-                if isinstance(ipa, str):
-                    ipa = ipa.split(" ") if ipa else []
-                if prev_word:
-                    phon.append(" ")
-                phon.extend(ipa)
-                prev_word = True
-            elif t in PUNCT:
-                phon.append(t)
-                prev_word = False
-        if phon:
-            out.append(phon)
-    return out
-
-
-def install_compact_g2p() -> None:
-    """Load the 812k-word Swedish G2P lexicon as IPA strings from the start.
-
-    Upstream g2p_infer.py stores every word as `ipa.split(" ")`, which allocates
-    ~550 MB of tiny Python objects (plus a large transient peak if converted
-    afterwards). Patching the class before the neural G2P is instantiated avoids
-    that peak entirely: ~180 MB for the same lexicon, identical phonemization.
-    """
-    g2p = sys.modules.get("nst_g2p")
-    if g2p is None or getattr(g2p, "_compact_patched", False):
-        return
-    vend = str(Path(g2p.__file__).resolve().parent / "g2p")
-    if vend not in sys.path:
-        sys.path.insert(0, vend)
-    from g2p_infer import G2PConfig, G2PTransformer, ROOT, SwedishG2P
-
-    def compact_init(
-        self: Any,
-        model_path: Any = None,
-        lexicon_path: Any = None,
-        custom_path: Any = None,
-        device: str = "cpu",
-    ) -> None:
-        import torch
-
-        self.device = device
-        self.lex = {}
-        lex = ROOT / "data/lexicon.tsv" if lexicon_path is None else Path(lexicon_path)
-        with open(lex, encoding="utf-8") as handle:
-            for line in handle:
-                word, _, ipa = line.rstrip("\n").partition("\t")
-                self.lex[word] = ipa
-        custom = ROOT / "custom_lexicon.tsv" if custom_path is None else Path(custom_path)
-        if custom.exists():
-            for line in open(custom, encoding="utf-8"):
-                line = line.rstrip("\n")
-                if not line or line.startswith("#"):
-                    continue
-                word, _, ipa = line.partition("\t")
-                self.lex[word.lower()] = ipa
-        model = ROOT / "g2p_model.pt" if model_path is None else Path(model_path)
-        ckpt = torch.load(model, map_location=device, weights_only=False)
-        self.char2id = ckpt["vocab"]["char2id"]
-        self.id2phon = {i: p for p, i in ckpt["vocab"]["phon2id"].items()}
-        self.model = G2PTransformer(G2PConfig(**ckpt["cfg"])).to(device)
-        self.model.load_state_dict(ckpt["state_dict"])
-        self.model.eval()
-        self.oov_count = 0
-        self._compact_lex = True
-
-    SwedishG2P.__init__ = compact_init
-    SwedishG2P.phonemize = lambda self, text: _compact_phonemize(self, text)
-    g2p._compact_patched = True
-
-
-def compact_g2p_lexicon() -> int:
-    """Compact a lexicon created before install_compact_g2p() (fallback)."""
-    g2p = sys.modules.get("nst_g2p")
-    inst = getattr(g2p, "_inst", None) if g2p is not None else None
-    lex = getattr(inst, "lex", None)
-    if not isinstance(lex, dict) or getattr(inst, "_compact_lex", False):
-        return 0
-    inst.lex = {
-        word: " ".join(ipa) if isinstance(ipa, list) else ipa
-        for word, ipa in lex.items()
-    }
-    inst.phonemize = lambda text: _compact_phonemize(inst, text)
-    inst._compact_lex = True
-    return len(inst.lex)
-
-
 def _inactive_file(usage_path: str) -> int:
     """Reclaimable file cache in the same cgroup, 0 if it cannot be read."""
     path = Path(usage_path)
@@ -485,6 +384,7 @@ def wav_bytes(pcm: bytes) -> bytes:
 FIRST_CUT = re.compile(r"^(.{15,80}?,)\s+(.{15,})$", re.S)
 CACHE_SIZE = 300  # meningar på disk
 CACHE_DIR = DATA_DIR / "tts-cache"
+EXPORT_VERSION = "v1"  # bump when export_onnx.py changes
 try:
     ENGINE_VERSION = importlib.metadata.version("kokoro-sv")
 except importlib.metadata.PackageNotFoundError:
@@ -538,18 +438,6 @@ class KokoroEngine:
 
     def _load(self) -> None:
         try:
-            import torch
-
-            threads = max(1, min(16, int(self.settings["torch_threads"])))
-            torch.set_num_threads(threads)
-            try:
-                torch.set_num_interop_threads(1)
-            except RuntimeError:
-                pass
-            torch.set_grad_enabled(False)
-            for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-                os.environ.setdefault(name, str(threads))
-
             repo = str(self.settings["voices_repo"])
             os.environ["KOKORO_SV_VOICES"] = repo
 
@@ -564,7 +452,8 @@ class KokoroEngine:
             if default_voice not in self.voices:
                 default_voice = "Stina" if "Stina" in self.voices else self.voices[0]
                 self.settings["default_voice"] = default_voice
-            tts = self._build_tts(repo, default_voice)
+            tts = self._build_tts(repo, default_voice, revision, online)
+            self._remove_old_exports(tts.root)
             self.revision = revision
             self._tts = tts
             self.status = "ready"
@@ -632,21 +521,59 @@ class KokoroEngine:
             digest.update(f"{name}={Path(path).resolve().name}\n".encode())
         return manifest, digest.hexdigest()[:16]
 
-    def _build_tts(self, repo: str, voice: str) -> Any:
-        from kokoro_sv import SwedishKokoro
+    def _build_tts(self, repo: str, voice: str, revision: str, online: bool) -> Any:
+        from onnx_backend import OnnxSwedishKokoro
 
-        g2p = sys.modules.get("nst_g2p")
-        if g2p is not None:
-            g2p._inst = None  # reload the G2P files too
-        tts = SwedishKokoro(voices_repo=repo)
-        tts._load_voice(voice)
-        # Patcha G2P-lexikonet innan det laddas, så list-versionen aldrig skapas.
-        install_compact_g2p()
+        root, models = self._export_onnx(repo, revision, online)
+        tts = OnnxSwedishKokoro(root, models, self._threads())
         # Ladda röstens modell och värm upp G2P nu, inte vid första anropet
         tts.synthesize("Hej, nu värmer jag upp.", voice=voice)
-        compact_g2p_lexicon()  # fallback om G2P redan laddats
         release_memory()
         return tts
+
+    def _threads(self) -> int:
+        return max(1, min(16, int(self.settings["torch_threads"])))
+
+    def _export_onnx(self, repo: str, revision: str, online: bool) -> tuple[Path, dict[str, str]]:
+        """Convert the downloaded files once per revision, in a separate process."""
+        path = self._download(repo, "voices_manifest.json", online)
+        manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+        own = {n: i["model"] for n, i in manifest.items()
+               if isinstance(i, dict) and i.get("model")}
+        out = DATA_DIR / "onnx" / f"{EXPORT_VERSION}-{revision}"
+        if out.is_dir():
+            return out, own
+
+        import kokoro_sv
+
+        def get(name: str, source: str = repo) -> str:
+            return self._download(source, name, online)
+
+        g2p_repo = os.environ.get("KOKORO_SV_REPO", "Joakim/kokoro-sv-g2p")
+        g2p_dir = Path(kokoro_sv.__file__).resolve().parent / "_vendor" / "g2p"
+        spec = {
+            "out": str(out),
+            "config": get("config.json"),
+            "models": {Path(m).stem: get(m) for m in {"kokoro_sv.pth", *own.values()}},
+            "voices": {v: get(f"voices/{v}.pt") for v in sorted(manifest) or FALLBACK_VOICES},
+            "g2p_model": get("g2p/g2p_model.pt", g2p_repo),
+            "g2p_dir": str(g2p_dir),
+            "lexicon": get("g2p/lexicon.tsv", g2p_repo),
+            "custom_lexicon": str(g2p_dir / "custom_lexicon.tsv"),
+        }
+        out.parent.mkdir(parents=True, exist_ok=True)
+        spec_path = out.parent / "spec.json"
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        self.progress = "Konverterar modellen till ONNX (tar några minuter första gången)..."
+        _LOGGER.info(self.progress)
+        script = Path(__file__).with_name("export_onnx.py")
+        subprocess.run([sys.executable, str(script), str(spec_path)], check=True)
+        return out, own
+
+    def _remove_old_exports(self, keep: Path) -> None:
+        for old in (DATA_DIR / "onnx").glob("*"):
+            if old.is_dir() and old != keep:
+                shutil.rmtree(old, ignore_errors=True)
 
     def start_model_update(self) -> bool:
         """Start an update in the background. False if not possible right now."""
@@ -671,12 +598,13 @@ class KokoroEngine:
                     if manifest and voice not in manifest:
                         voice = "Stina" if "Stina" in manifest else sorted(manifest)[0]
                     # The old model keeps serving while the new one loads
-                    tts = self._build_tts(repo, voice)
+                    tts = self._build_tts(repo, voice, revision, True)
                     with self._lock:
                         self._tts = tts
                         self._manifest = manifest or self._manifest
                         self.revision = revision
                         self.settings["default_voice"] = voice
+                    self._remove_old_exports(tts.root)
                     release_memory()
                     message = "Ny modell hämtad och inläst."
         except Exception as err:  # noqa: BLE001
@@ -855,15 +783,7 @@ class KokoroEngine:
                     parts.append(trim_silence(pcm))
                     continue
                 started = time.monotonic()
-                torch = sys.modules.get("torch")
-                ctx = torch.inference_mode() if torch is not None else None
-                if ctx is not None:
-                    ctx.__enter__()
-                try:
-                    audio = self._tts.synthesize(chunk, voice=chosen, speed=spd)
-                finally:
-                    if ctx is not None:
-                        ctx.__exit__(None, None, None)
+                audio = self._tts.synthesize(chunk, voice=chosen, speed=spd)
                 took = time.monotonic() - started
                 pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
                 del audio

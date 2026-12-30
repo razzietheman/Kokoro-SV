@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Syntesen körs med ONNX Runtime. PyTorch används bara vid konvertering, i en separat process.
+- Lexikonet ligger i SQLite på disk.
+- Endast en Kokoro-modell hålls i minnet åt gången.
+
 ## 1.0.35
 
 - G2P-lexikonet laddas nu som sammanfogade IPA-strängar redan från början (i stället för att först bygga och sedan konvertera 812 343 listor). Det undviker den tillfälliga minnestoppen som gjorde att 1.0.34 ändå landade på ~1,67 GB RSS.

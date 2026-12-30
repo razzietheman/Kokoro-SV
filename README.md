@@ -1,6 +1,6 @@
 # Kokoro SV TTS – lokalt svenskt tal för Home Assistant
 
-![Version](https://img.shields.io/badge/version-1.0.35-blue)
+![Version](https://img.shields.io/badge/version-1.1.0-blue)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Add--on-41BDF5)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![100% local](https://img.shields.io/badge/100%25-local-success)
@@ -8,7 +8,7 @@
 Ett Home Assistant OS-add-on som ger **lokal svensk text-till-tal (TTS)** med
 [kokoro-sv](https://github.com/joakimeriksson/kokoro-sv) (Kokoro-82M + neural svensk G2P).
 Ingen molntjänst, inga API-nycklar och ingen internetanslutning krävs efter första modellnedladdningen.
-Körs på CPU och är tänkt att samexistera med t.ex. ett lokalt Ollama-add-on.
+Körs på CPU med ONNX Runtime och är tänkt att samexistera med t.ex. ett lokalt Ollama-add-on.
 
 Add-onet exponeras för **Home Assistant Assist** via Wyoming-protokollet och har en
 inbyggd **webbpanel (Ingress)** för att testa röster, justera inställningar och se prestanda.
@@ -36,7 +36,7 @@ inbyggd **webbpanel (Ingress)** för att testa röster, justera inställningar o
 | `8099/tcp` | HTTP (Ingress) | Webbpanel + HTTP-endpoints (`8099` exponeras inte utåt, nås via Ingress) |
 
 ```
-Assist ──Wyoming :10200──▶ kokoro_tts.py ──▶ Kokoro-82M + svensk G2P (CPU)
+Assist ──Wyoming :10200──▶ kokoro_tts.py ──▶ Kokoro-82M + svensk G2P (ONNX Runtime, CPU)
                                 │
 Ingress ──HTTP :8099────────────┘  (Flask/waitress, cache, inställningar, statistik)
 ```
@@ -45,10 +45,13 @@ Ingress ──HTTP :8099────────────┘  (Flask/waitress
 
 Rösterna kommer från [Joakim/kokoro-sv-voices](https://huggingface.co/Joakim/kokoro-sv-voices).
 Vid första starten laddas modellfiler, röstvikter och G2P-modell ner till `/data/hf-cache`
-(ca 1 GB). `Klara` och `Viktor` har egna finetunade modeller. Filerna som redan finns på disk
-laddas inte ner igen, och om Hugging Face inte kan nås fortsätter add-onet med de cachade filerna.
+(ca 1 GB) och konverteras därefter en gång till ONNX i `/data/onnx` (PyTorch körs bara i en separat
+konverteringsprocess och lämnar inte kvar i minnet under drift). `Klara` och `Viktor` har egna
+finetunade modeller. Filerna som redan finns på disk laddas inte ner igen, och om Hugging Face
+inte kan nås fortsätter add-onet med de cachade filerna.
 
-Både `/data/hf-cache` (modeller) och `/data/tts-cache` (ljudcache) är undantagna från HA-backup.
+`/data/hf-cache` (nedladdade modeller), `/data/tts-cache` (ljudcache) och `/data/onnx`
+(ONNX-export) är undantagna från HA-backup.
 
 ## Installation
 
@@ -115,7 +118,7 @@ nyckel i HA-konfigurationen).
 | `night_chime` | `false` | Behåll plinget aktiverat under nattläge |
 | `speed` | `1.0` | Taltempo (0.5–2.0) |
 | `sentence_silence` | `0.12` | Paus mellan meningar i sekunder |
-| `torch_threads` | `4` | Antal CPU-trådar för PyTorch (kräver omstart) |
+| `torch_threads` | `4` | Antal CPU-trådar för ONNX Runtime (kräver omstart) |
 | `voices_repo` | `Joakim/kokoro-sv-voices` | Hugging Face-repo med röster/vikter (kräver omstart) |
 | `log_level` | `info` | Loggnivå |
 | `pronunciation` | `[]` | Uttalslista, en rad per ord: `ord=uttal` (kräver omstart) |
@@ -164,20 +167,21 @@ För att använda en färdigbyggd bild, lägg till `image:` i `kokoro/config.yam
 
 ## Resurser och tips
 
-- CPU-only PyTorch (~2 GB vid installering), modeller ~1 GB på disk, typisk RAM-användning ~2 GB under körning.
+- CPU-only PyTorch (~2 GB vid installering) används bara för engångskonvertering till ONNX; själva syntesen körs med ONNX Runtime på CPU.
+- Modeller ~1 GB på disk plus en ONNX-export i `/data/onnx`. Lexikonet ligger i SQLite på disk och endast en Kokoro-modell hålls i minnet åt gången.
 - Kör gärna Ollama och Kokoro samtidigt, men sätt `ollama_keep_alive` kort (t.ex. `2m`) om RAM är begränsad.
-- Loggen är tyst om kända ofarliga upstream-varningar från torch och panelens statuspollning.
+- Loggen är tyst om kända ofarliga upstream-varningar och panelens statuspollning.
 
 ## Felsökning
 
 | Symptom | Åtgärd |
 |---|---|
-| Status fastnar på »Laddar...« | Första starten hämtar ca 1 GB modeller. Följ add-on-loggen; vid nätverksfel används redan cachade filer i `/data/hf-cache`. Starta om add-onet när nätverket fungerar. |
+| Status fastnar på »Laddar...« | Första starten hämtar ca 1 GB modeller och kan konvertera dem till ONNX (tar några minuter). Följ add-on-loggen; vid nätverksfel används redan cachade filer i `/data/hf-cache`. Starta om add-onet när nätverket fungerar. |
 | Assist hittar inte rösten | Kontrollera att Wyoming-integrationen pekar på `homeassistant.local` (eller HA:s IP) port `10200`, att add-onet är igång (`/health` eller loggen »Kokoro SV redo«) och välj **Kokoro SV** som TTS i Assist-pipelinen. |
 | Röständring syns inte i Assist | HA:s Wyoming-integration läser om röstlistan var 30:e sekund. Med `addon_controls_voice: true` räcker det att byta standardröst i panelen; annars väljs rösten i pipelinen. |
 | Hög minnesanvändning | Sänk `torch_threads` (t.ex. till 2) och undvik att köra tunga Ollama-modeller samtidigt; `ollama_keep_alive: 2m` hjälper. Kontrollera RAM-rutan i panelen. |
 | Bygget misslyckas | Add-onet kräver HA OS/Supervised med Docker på `amd64` eller `aarch64`. Första bygget hämtar CPU-only PyTorch (~2 GB); kontrollera diskutrymme och nätverk. |
-| Vill börja om med modellerna | Stoppa add-onet, ta bort `/data/hf-cache` (och ev. `/data/tts-cache`) via HA:s filtillägg eller SSH och starta igen. Båda katalogerna är undantagna från backup. |
+| Vill börja om med modellerna | Stoppa add-onet, ta bort `/data/hf-cache`, `/data/onnx` (och ev. `/data/tts-cache`) via HA:s filtillägg eller SSH och starta igen. Katalogerna är undantagna från backup. |
 
 ## Tack och licens
 

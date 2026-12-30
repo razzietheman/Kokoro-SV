@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import asyncio
 import json
 import re
@@ -187,7 +188,7 @@ def test_model_update_reloads_only_on_change(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine, "_download", download)
     monkeypatch.setattr(engine, "_repo_online", lambda repo: True)
-    monkeypatch.setattr(engine, "_build_tts", lambda repo, voice: built.append(voice) or "ny")
+    monkeypatch.setattr(engine, "_build_tts", lambda repo, voice, revision, online: built.append(voice) or SimpleNamespace(root=None, name="ny"))
 
     engine.revision = engine._sync_files("r", True)[1]
     before = engine._cache_path("Hej", "Stina", 1.0)
@@ -196,7 +197,7 @@ def test_model_update_reloads_only_on_change(tmp_path, monkeypatch):
 
     content["kokoro_sv.pth"] = "b"
     engine.update_model()
-    assert built == ["Stina"] and engine._tts == "ny"
+    assert built == ["Stina"] and engine._tts.name == "ny"
     assert engine._cache_path("Hej", "Stina", 1.0) != before
     assert engine.update_state["running"] is False
 
@@ -230,107 +231,12 @@ def test_process_memory_detail(monkeypatch, tmp_path):
     }
 
 
-def test_compact_g2p_lexicon_keeps_phonemization(monkeypatch):
-    import types
+def test_sqlite_lexicon_custom_overrides(tmp_path):
+    import lexicon
 
-    g2p_infer = types.ModuleType("g2p_infer")
-    g2p_infer.PUNCT = set(",.!?;:-")
-    g2p_infer._SENT = re.compile(r"[^.!?]+[.!?]?")
-    g2p_infer._TOK = re.compile(r"[a-zåäöA-ZÅÄÖ]+|[,.!?;:\-]")
-    monkeypatch.setitem(sys.modules, "g2p_infer", g2p_infer)
-
-    class FakeInst:
-        def __init__(self):
-            self.lex = {"hej": "h ˈ ɛ j".split(" "), "jag": "j ɑ ː g".split(" ")}
-            self.oov_count = 0
-
-        def _neural(self, words):
-            self.oov_count += len(words)
-            return {w: ["n", "ˈ", "ɛ", "j"] for w in words}
-
-        def phonemize(self, text):
-            sentences = [s.strip() for s in g2p_infer._SENT.findall(text) if s.strip()]
-            oov = sorted({t.lower() for s in sentences for t in g2p_infer._TOK.findall(s)
-                          if t.isalpha() and t.lower() not in self.lex})
-            neural = self._neural(oov)
-            out = []
-            for sent in sentences:
-                phon, prev = [], False
-                for t in g2p_infer._TOK.findall(sent):
-                    if t.isalpha():
-                        ipa = self.lex.get(t.lower()) or neural.get(t.lower(), [])
-                        if prev:
-                            phon.append(" ")
-                        phon.extend(ipa)
-                        prev = True
-                    elif t in g2p_infer.PUNCT:
-                        phon.append(t)
-                        prev = False
-                if phon:
-                    out.append(phon)
-            return out
-
-    inst = FakeInst()
-    nst_g2p = types.ModuleType("nst_g2p")
-    nst_g2p._inst = inst
-    monkeypatch.setitem(sys.modules, "nst_g2p", nst_g2p)
-
-    text = "Hej jag heter CandyTron, och du?"
-    before = inst.phonemize(text)
-    assert k.compact_g2p_lexicon() == 2
-    assert inst.lex == {"hej": "h ˈ ɛ j", "jag": "j ɑ ː g"}
-    assert inst.phonemize(text) == before
-    assert k.compact_g2p_lexicon() == 0  # idempotent
-
-
-def test_install_compact_g2p_loads_strings_directly(monkeypatch, tmp_path):
-    import types
-
-    lex = tmp_path / "lexicon.tsv"
-    lex.write_text("hej\th ˈ ɛ j\njag\tj ɑ ː g\n", encoding="utf-8")
-    custom = tmp_path / "custom_lexicon.tsv"
-    custom.write_text("# comment\nzorro\ts ˈ ɔ r o\n", encoding="utf-8")
-    model = tmp_path / "g2p_model.pt"
-    model.write_text("ckpt")
-
-    torch_mod = types.ModuleType("torch")
-    torch_mod.load = lambda *a, **kw: {
-        "vocab": {"char2id": {"a": 1}, "phon2id": {"h": 1}},
-        "cfg": {},
-        "state_dict": {},
-    }
-    monkeypatch.setitem(sys.modules, "torch", torch_mod)
-
-    g2p_infer = types.ModuleType("g2p_infer")
-    g2p_infer.ROOT = tmp_path
-    g2p_infer.PUNCT = set(",.!?;:-")
-    g2p_infer._SENT = re.compile(r"[^.!?]+[.!?]?")
-    g2p_infer._TOK = re.compile(r"[a-zåäöA-ZÅÄÖ]+|[,.!?;:\-]")
-    g2p_infer.G2PConfig = lambda **kw: object()
-    g2p_infer.G2PTransformer = lambda cfg: types.SimpleNamespace(
-        to=lambda dev: types.SimpleNamespace(
-            load_state_dict=lambda sd: None, eval=lambda: None
-        )
-    )
-
-    class SwedishG2P:
-        def __init__(self, **kw):
-            raise AssertionError("upstream __init__ should be patched")
-
-        def _neural(self, words):
-            return {w: ["n", "ˈ", "ɛ", "j"] for w in words}
-
-    g2p_infer.SwedishG2P = SwedishG2P
-    monkeypatch.setitem(sys.modules, "g2p_infer", g2p_infer)
-
-    nst_g2p = types.ModuleType("nst_g2p")
-    nst_g2p.__file__ = str(tmp_path / "nst_g2p.py")
-    monkeypatch.setitem(sys.modules, "nst_g2p", nst_g2p)
-
-    k.install_compact_g2p()
-    inst = SwedishG2P(model_path=model, lexicon_path=lex, custom_path=custom)
-    assert inst.lex == {"hej": "h ˈ ɛ j", "jag": "j ɑ ː g", "zorro": "s ˈ ɔ r o"}
-    assert inst.phonemize("Hej Zorro!") == [[
-        "h", "ˈ", "ɛ", "j", " ", "s", "ˈ", "ɔ", "r", "o", "!"
-    ]]
-    assert k.install_compact_g2p() is None  # idempotent
+    base, custom = tmp_path / "a.tsv", tmp_path / "b.tsv"
+    base.write_text("hej\th ɛ j\nå\toː\n", encoding="utf-8")
+    custom.write_text("# kommentar\nHej\th eː\n", encoding="utf-8")
+    lexicon.build([(base, False), (custom, True)], tmp_path / "l.db")
+    lex = lexicon.Lexicon(tmp_path / "l.db")
+    assert (lex.get("hej"), lex.get("å"), lex.get("nej")) == ("h eː", "oː", None)

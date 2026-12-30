@@ -34,7 +34,7 @@ configuration:
     description: Paus i sekunder mellan meningar.
   torch_threads:
     name: CPU-trådar
-    description: Antal CPU-trådar för PyTorch.
+    description: Antal CPU-trådar för ONNX Runtime.
   voices_repo:
     name: Röstrepository
     description: Hugging Face-repository med Kokoro SV-röster och vikter.

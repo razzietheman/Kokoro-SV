@@ -34,7 +34,7 @@ configuration:
     description: Pause between sentences in seconds.
   torch_threads:
     name: CPU threads
-    description: Number of PyTorch CPU threads.
+    description: Number of ONNX Runtime CPU threads.
   voices_repo:
     name: Voices repository
     description: Hugging Face repository with Kokoro SV voices and weights.

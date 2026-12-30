@@ -60,7 +60,7 @@ tillsammans med huvudmodellen och den svenska G2P-modellen (~1 GB totalt, cachea
 | `night_chime` | `false` | Behåll plinget aktiverat under nattläge |
 | `speed` | `1.0` | Taltempo (0.5–2.0) |
 | `sentence_silence` | `0.12` | Paus mellan meningar i sekunder |
-| `torch_threads` | `4` | Antal CPU-trådar för PyTorch |
+| `torch_threads` | `4` | Antal CPU-trådar för ONNX Runtime |
 | `voices_repo` | `Joakim/kokoro-sv-voices` | Hugging Face-repo med röster/vikter |
 | `log_level` | `info` | Loggnivå |
 | `pronunciation` | `[]` | Uttalslista, en rad per ord: `ord=uttal` (t.ex. `Skövde=Sjövde`) |
