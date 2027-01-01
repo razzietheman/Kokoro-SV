@@ -848,6 +848,9 @@ class KokoroHandler(AsyncEventHandler):
         self._stream_voice: str | None = None
         self._tag_voice: str | None = None
         self._tag_speed: float | None = None
+        self._queue: asyncio.Queue[Any] = asyncio.Queue()
+        self._worker: asyncio.Task[None] | None = None
+        self._queued = 0
 
     async def handle_event(self, event: Event) -> bool:
         try:
@@ -859,8 +862,7 @@ class KokoroHandler(AsyncEventHandler):
                 start = SynthesizeStart.from_event(event)
                 self._streaming = True
                 self._buffer = ""
-                self._sent = 0
-                self._tag_voice = self._tag_speed = None
+                self._reset_pipeline()
                 self._stream_voice = start.voice.name if start.voice else None
                 return True
 
@@ -874,6 +876,7 @@ class KokoroHandler(AsyncEventHandler):
 
             if SynthesizeStop.is_type(event.type):
                 await self._speak_sentence(self._buffer)
+                await self._pipeline_flush()
                 self._streaming = False
                 self._buffer = ""
                 await self.write_event(SynthesizeStopped().event())
@@ -885,20 +888,24 @@ class KokoroHandler(AsyncEventHandler):
                     return True
                 synthesize = Synthesize.from_event(event)
                 self._stream_voice = synthesize.voice.name if synthesize.voice else None
-                self._sent = 0
-                self._tag_voice = self._tag_speed = None
+                self._reset_pipeline()
                 for sentence in SENTENCE_END.split(synthesize.text):
                     await self._speak_sentence(sentence, wrap=False)
+                await self._pipeline_flush()
                 if self._sent:
                     await self.write_event(AudioStop().event())
                 return True
 
             return True
+        except asyncio.CancelledError:
+            self._cancel_worker()
+            raise
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Wyoming-fel: %s", err)
+            self._cancel_worker()
             self._streaming = False
             self._buffer = ""
-            self._sent = 0
+            self._queued = 0
             try:
                 await self.write_event(
                     WyomingErrorEvent(text=str(err), code=err.__class__.__name__).event()
@@ -908,44 +915,146 @@ class KokoroHandler(AsyncEventHandler):
             return True
 
     async def _speak_sentence(self, sentence: str, wrap: bool = True) -> None:
-        if not self._sent:
+        if not self._queued:
             sentence, self._tag_voice, self._tag_speed = split_call_tag(sentence)
-        for index, part in enumerate(lead_parts(sentence, not self._sent)):
-            # No sentence pause at the comma where the first sentence was cut
-            await self._speak(part, wrap, pause_before=index == 0)
+        parts = lead_parts(sentence, not self._queued)
+        await self._enqueue_parts(parts, wrap)
 
-    async def _speak(
-        self, text: str, wrap: bool = True, pause_before: bool = True
-    ) -> None:
-        """Synthesize one sentence and send it at once."""
-        if not clean_text(text):
-            return
-        if self.engine.status != "ready":
-            raise RuntimeError(self.engine.progress)
+    def _resolved_voice(self) -> str | None:
         voice = self._stream_voice
         if self.engine.settings.get("addon_controls_voice", True):
             # The add-on setting is authoritative for Wyoming/Assist requests.
             voice = None
-        voice = self._tag_voice or voice
-        fmt = {"rate": SAMPLE_RATE, "width": SAMPLE_WIDTH, "channels": CHANNELS}
-        first = not self._sent
-        if wrap or first:
-            await self.write_event(AudioStart(**fmt).event())
-        if first:
-            # Plinget skickas innan syntesen, så det hörs medan Kokoro räknar
-            await self._write_audio(
-                output_pcm(chime_pcm(self.engine.settings), self.engine.settings)
-            )
-        pcm = await asyncio.to_thread(
-            self.engine.synthesize_pcm, text, voice, self._tag_speed
+        return self._tag_voice or voice
+
+    def _start_synth(self, text: str) -> asyncio.Task[bytes | None]:
+        return asyncio.create_task(
+            asyncio.to_thread(self.engine.synthesize_pcm, text, self._resolved_voice(), self._tag_speed)
         )
-        if not first and pause_before:
+
+    @staticmethod
+    def _discard_task(task: asyncio.Task[Any]) -> None:
+        try:
+            task.result()
+        except (asyncio.CancelledError, Exception):
+            pass
+
+    def _reset_pipeline(self) -> None:
+        self._cancel_worker()
+        self._queue = asyncio.Queue()
+        self._queued = 0
+        self._sent = 0
+        self._tag_voice = self._tag_speed = None
+
+    def _cancel_worker(self) -> None:
+        worker = getattr(self, "_worker", None)
+        if worker is not None and not worker.done():
+            worker.cancel()
+            worker.add_done_callback(self._discard_task)
+        self._worker = None
+        queue = getattr(self, "_queue", None)
+        if queue is not None:
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+
+    def _ensure_worker(self, wrap: bool) -> None:
+        worker = getattr(self, "_worker", None)
+        if worker is None or worker.done():
+            if worker is not None:
+                worker.add_done_callback(self._discard_task)
+            self._worker = asyncio.create_task(self._pipeline_worker(wrap))
+            self._worker.add_done_callback(self._discard_task)
+
+    async def _enqueue_parts(self, parts: list[str], wrap: bool) -> None:
+        items = [text for text in parts if clean_text(text)]
+        if not items:
+            return
+        if self.engine.status != "ready":
+            raise RuntimeError(self.engine.progress)
+        self._ensure_worker(wrap)
+        for index, text in enumerate(items):
+            self._queue.put_nowait((text, index == 0))
+            self._queued += 1
+
+    async def _pipeline_flush(self) -> None:
+        worker = getattr(self, "_worker", None)
+        if worker is None:
+            return
+        self._worker = None
+        self._queue.put_nowait(None)
+        await worker
+
+    async def _send_audio(self, item: tuple[str, bool], pcm: bytes | None, wrap: bool, started: bool) -> None:
+        _, pause_before = item
+        if wrap and not started:
+            await self.write_event(
+                AudioStart(rate=SAMPLE_RATE, width=SAMPLE_WIDTH, channels=CHANNELS).event()
+            )
+        if pause_before and self._sent > 0:
             pause = float(self.engine.settings["sentence_silence"])
-            pcm = b"\x00\x00" * int(SAMPLE_RATE * pause) + pcm
+            pcm = b"\x00\x00" * int(SAMPLE_RATE * pause) + (pcm or b"")
+        else:
+            pcm = pcm or b""
         self._sent += 1
         await self._write_audio(output_pcm(pcm, self.engine.settings))
         if wrap:
             await self.write_event(AudioStop().event())
+
+    async def _pipeline_worker(self, wrap: bool) -> None:
+        """One-step lookahead: synthesize next part while sending the current.
+
+        The first part's synthesis runs concurrently with the chime. Audio events
+        are always written in strict order by this single worker.
+        """
+        pending: tuple[tuple[str, bool], asyncio.Task[bytes | None], bool] | None = None
+        task: asyncio.Task[bytes | None] | None = None
+        try:
+            while True:
+                item = await self._queue.get()
+                if item is None:
+                    break
+                task = self._start_synth(item[0])
+                if pending is None:
+                    # First part: play chime while synthesis runs in the thread.
+                    if wrap or not self._sent:
+                        await self.write_event(
+                            AudioStart(rate=SAMPLE_RATE, width=SAMPLE_WIDTH, channels=CHANNELS).event()
+                        )
+                    try:
+                        await self._write_audio(
+                            output_pcm(chime_pcm(self.engine.settings), self.engine.settings)
+                        )
+                    except Exception:
+                        task.cancel()
+                        task.add_done_callback(self._discard_task)
+                        task = None
+                        raise
+                    pending = (item, task, True)  # AudioStart already written
+                    task = None
+                    continue
+                prev_item, prev_task, started = pending
+                pending = (item, task, False)
+                task = None
+                pcm = await prev_task
+                await self._send_audio(prev_item, pcm, wrap, started)
+            if pending is not None:
+                prev_item, prev_task, started = pending
+                pcm = await prev_task
+                await self._send_audio(prev_item, pcm, wrap, started)
+        finally:
+            for unfinished in (task, pending[1] if pending else None):
+                if unfinished is not None:
+                    if not unfinished.done():
+                        unfinished.cancel()
+                    unfinished.add_done_callback(self._discard_task)
+            while not self._queue.empty():
+                try:
+                    self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
 
     async def _write_audio(self, pcm: bytes) -> None:
         step = SAMPLE_RATE * SAMPLE_WIDTH // 10  # 100 ms

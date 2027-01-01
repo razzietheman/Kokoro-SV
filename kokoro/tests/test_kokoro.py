@@ -3,11 +3,12 @@ import asyncio
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
-from wyoming.tts import Synthesize
+from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, SynthesizeStop
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "app"))
 import kokoro_tts as k  # noqa: E402
@@ -240,3 +241,99 @@ def test_sqlite_lexicon_custom_overrides(tmp_path):
     lexicon.build([(base, False), (custom, True)], tmp_path / "l.db")
     lex = lexicon.Lexicon(tmp_path / "l.db")
     assert (lex.get("hej"), lex.get("å"), lex.get("nej")) == ("h eː", "oː", None)
+
+
+def make_handler(monkeypatch, synth, write_delay=0.0, fail_chime=False):
+    chime = b"\xaa\xaa" * 40
+    monkeypatch.setattr(k, "chime_pcm", lambda settings: chime)
+    events, audio, trace = [], [], []
+
+    class Engine:
+        status = "ready"
+        settings = {**k.DEFAULT_SETTINGS, "chime": True, "sentence_silence": 0.1}
+
+        def synthesize_pcm(self, text, voice, speed):
+            trace.append(("synth-start", text))
+            result = synth(text)
+            trace.append(("synth-end", text))
+            return result
+
+    handler = k.KokoroHandler.__new__(k.KokoroHandler)
+    handler.engine = Engine()
+    handler._streaming, handler._sent, handler._buffer = False, 0, ""
+    handler._queue, handler._worker, handler._queued = asyncio.Queue(), None, 0
+    handler._stream_voice = handler._tag_voice = handler._tag_speed = None
+
+    async def write_event(event):
+        events.append(event)
+        trace.append(("event", event.type))
+
+    async def write_audio(pcm):
+        label = "chime" if pcm.startswith(b"\xaa\xaa") else "speech"
+        trace.append(("audio-start", label))
+        await asyncio.sleep(write_delay)
+        if fail_chime and label == "chime":
+            raise OSError("socket stängd")
+        audio.append(pcm)
+        trace.append(("audio-end", label))
+
+    handler.write_event, handler._write_audio = write_event, write_audio
+    return handler, events, audio, trace
+
+
+def test_chime_overlaps_first_synthesis(monkeypatch):
+    def synth(text):
+        time.sleep(0.05)
+        return b"\x01\x00" * 20
+
+    handler, events, audio, trace = make_handler(monkeypatch, synth, write_delay=0.03)
+    asyncio.run(handler.handle_event(Synthesize(text="Hej världen.").event()))
+    # Syntesen startar medan plinget fortfarande skrivs ut
+    assert trace.index(("synth-start", "Hej världen.")) < trace.index(("audio-end", "chime"))
+    assert [a[:2] for a in audio] == [b"\xaa\xaa", b"\x01\x00"]
+    assert events[0].type == "audio-start" and events[-1].type == "audio-stop"
+
+
+def test_streaming_lookahead_preserves_audio_order(monkeypatch):
+    def synth(text):
+        time.sleep(0.01)
+        return text[0].encode() * 2
+
+    handler, events, audio, trace = make_handler(monkeypatch, synth, write_delay=0.05)
+
+    async def stream():
+        await handler.handle_event(SynthesizeStart().event())
+        await handler.handle_event(SynthesizeChunk(text="Första meningen. Sista ").event())
+        await handler.handle_event(SynthesizeChunk(text="meningen.").event())
+        await handler.handle_event(SynthesizeStop().event())
+
+    asyncio.run(stream())
+    # Nästa mening syntetiseras medan föregående skickas
+    assert trace.index(("synth-start", "Sista meningen.")) < trace.index(("audio-end", "speech"))
+    assert sum(a.startswith(b"\xaa\xaa") for a in audio) == 1
+    assert audio[0].startswith(b"\xaa\xaa")
+    assert audio[1].startswith(b"F")
+    assert audio[2].endswith(b"S")
+    types = [e.type for e in events]
+    assert types.count("audio-start") == 2 and types.count("audio-stop") == 2
+    assert types[-1] == "synthesize-stopped"
+    assert types.index("audio-stop") < types.index("audio-start", types.index("audio-stop") + 1)
+
+
+def test_chime_write_failure_does_not_leak_synth_task(monkeypatch):
+    handler, events, _, trace = make_handler(
+        monkeypatch, lambda text: b"\x01\x00" * 20, fail_chime=True
+    )
+    asyncio.run(handler.handle_event(Synthesize(text="Hej.").event()))
+    assert ("synth-start", "Hej.") in trace
+    assert any(e.type == "error" for e in events)
+
+
+def test_synth_error_reports_wyoming_error(monkeypatch):
+    def synth(text):
+        raise RuntimeError("syntesfel")
+
+    handler, events, _, _ = make_handler(monkeypatch, synth)
+    asyncio.run(handler.handle_event(Synthesize(text="Hej.").event()))
+    errors = [e for e in events if e.type == "error"]
+    assert errors and "syntesfel" in errors[0].data.get("text", "")

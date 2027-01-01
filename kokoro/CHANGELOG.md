@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2
+
+- Syntesen av första meningen startar nu parallellt med plinget i stället för efter, vilket döljer den första syntestiden bakom plinget och gör uppläsningen snabbare att komma igång.
+- Nästa mening syntetiseras redan medan föregående skickas ut (en-stegs förutsyntes), med oförändrad ordning på ljudhändelserna.
+- Robustare avbrytning och felhantering i Wyoming-strömmen.
+
 ## 1.1.1
 
 - Fixar trasig svensk G2P i ONNX-backenden: fonemisering returnerade fel format (tecken för tecken) vilket förstörde rösten.
