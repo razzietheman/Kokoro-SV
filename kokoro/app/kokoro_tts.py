@@ -1637,7 +1637,7 @@ function loadForm(s) {
   document.getElementById('nightEnd').value = s.night_end;
   document.getElementById('nightVolume').value = s.night_volume;
   document.getElementById('nightChime').checked = !!s.night_chime;
-  document.getElementById('pronunciation').value = (s.pronunciation || []).join('\n');
+  document.getElementById('pronunciation').value = (s.pronunciation || []).join('\\n');
 }
 
 function syncDisabled() {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.5
+
+- Fixar trasig webbpanel i 1.1.3/1.1.4: Python tolkade `\n` i `loadForm()` som ett riktigt radbrytningstecken i JavaScript-strängen, vilket gav syntaxfel och gjorde att hela panelens script inte kördes.
+- Nytt test som parser panelens JavaScript och fångar liknande fel i CI (`esprima`).
+
 ## 1.1.4
 
 - Cacheträffar, missar och senaste syntesresultat sparas på disk (`tts-stats.json`, skrivs högst en gång per minut) så statistiken överlever omstart.

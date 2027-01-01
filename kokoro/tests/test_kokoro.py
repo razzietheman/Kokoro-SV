@@ -412,3 +412,15 @@ def test_settings_write_is_atomic(monkeypatch):
     engine.update_settings({"speed": 1.3})
     assert k.SETTINGS_FILE.read_text() == before
     assert not k.SETTINGS_FILE.with_suffix(".tmp").exists()
+
+
+def test_ui_javascript_is_valid():
+    import re
+
+    import esprima
+
+    html = k.UI_HTML.replace("__API_BASE__", '"/api"')
+    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+    assert len(scripts) == 2
+    for js in scripts:
+        esprima.parseScript(js)

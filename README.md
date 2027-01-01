@@ -1,6 +1,6 @@
 # Kokoro SV TTS – lokalt svenskt tal för Home Assistant
 
-![Version](https://img.shields.io/badge/version-1.1.4-blue)
+![Version](https://img.shields.io/badge/version-1.1.5-blue)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Add--on-41BDF5)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![100% local](https://img.shields.io/badge/100%25-local-success)
@@ -157,7 +157,7 @@ panelen löser prefixet automatiskt via `X-Forwarded-Prefix` / `X-Ingress-Path`.
 ## Utveckling och tester
 
 ```bash
-pip install numpy flask==3.1.0 wyoming==1.12.0 pytest
+pip install numpy flask==3.1.0 wyoming==1.12.0 pytest esprima
 pytest -q kokoro/tests
 ```
 
