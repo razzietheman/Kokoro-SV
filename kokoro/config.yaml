@@ -1,5 +1,5 @@
 name: Kokoro SV TTS
-version: "1.1.3"
+version: "1.1.4"
 slug: kokoro
 description: >-
   Lokal svensk text-till-tal (TTS) med Kokoro-82M och 12 svenska röster.
@@ -62,8 +62,9 @@ environment:
   TORCH_HOME: /data/torch-cache
   PYTHONUNBUFFERED: "1"
 host_network: false
-stage: experimental
+stage: stable
 backup_exclude:
   - hf-cache
   - tts-cache
+  - tts-stats.json
   - onnx

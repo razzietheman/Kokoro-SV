@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.4
+
+- Cacheträffar, missar och senaste syntesresultat sparas på disk (`tts-stats.json`, skrivs högst en gång per minut) så statistiken överlever omstart.
+- `settings.json` och statistiken skrivs atomiskt via temporär fil + replace, så ett avbrott aldrig lämnar en halv JSON-fil.
+- `stage: stable` i `config.yaml`.
+
 ## 1.1.3
 
 - Watchdog använder nu `http://[HOST]:[PORT:8099]/health`: `loading` ger 200 (så första ONNX-exporten inte avbryts), `error` ger 503 och HA startar om add-onet.

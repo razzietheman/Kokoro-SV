@@ -19,6 +19,7 @@ from textnorm import SENTENCE_END, normalize, parse_pronunciations  # noqa: E402
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(k, "OPTIONS_FILE", tmp_path / "options.json")
     monkeypatch.setattr(k, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(k, "STATS_FILE", tmp_path / "tts-stats.json")
 
 
 @pytest.mark.parametrize(
@@ -373,3 +374,41 @@ def test_pronunciation_can_be_changed_in_panel():
 def test_prewarm_rejects_empty_text():
     client = k.create_app(SimpleNamespace(status="ready")).test_client()
     assert client.post("/prewarm", json={"text": "   "}).status_code == 400
+
+
+def test_cache_stats_survive_restart_and_reset_on_clear(tmp_path):
+    engine = k.KokoroEngine(k.load_settings())
+    engine.cache_dir = tmp_path / "tts-cache"
+    engine.cache_dir.mkdir()
+    (engine.cache_dir / "a.pcm").write_bytes(b"\1\0")
+    engine.hits, engine.misses = 12, 3
+    engine.last = {"seconds": 1.2, "rtf": 0.45}
+    engine._save_stats(force=True)
+
+    restored = k.KokoroEngine(k.load_settings())
+    assert (restored.hits, restored.misses, restored.last) == (
+        12, 3, {"seconds": 1.2, "rtf": 0.45}
+    )
+
+    restored.cache_dir = engine.cache_dir
+    assert restored.clear_cache() == {"removed": 1}
+    after_clear = k.KokoroEngine(k.load_settings())
+    assert (after_clear.hits, after_clear.misses, after_clear.last) == (0, 0, {})
+
+
+def test_settings_write_is_atomic(monkeypatch):
+    k.SETTINGS_FILE.write_text('{"overrides": {}}')
+    before = k.SETTINGS_FILE.read_text()
+    engine = k.KokoroEngine(k.load_settings())
+    orig_write = k.Path.write_text
+
+    def fail_tmp_write(self, *args, **kwargs):
+        if self.name == "settings.tmp":
+            self.write_bytes(b'{"overrides":')
+            raise OSError("disk full")
+        return orig_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(k.Path, "write_text", fail_tmp_write)
+    engine.update_settings({"speed": 1.3})
+    assert k.SETTINGS_FILE.read_text() == before
+    assert not k.SETTINGS_FILE.with_suffix(".tmp").exists()

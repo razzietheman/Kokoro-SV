@@ -68,6 +68,8 @@ warnings.filterwarnings(
 DATA_DIR = Path("/data")
 OPTIONS_FILE = DATA_DIR / "options.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
+STATS_FILE = DATA_DIR / "tts-stats.json"
+STATS_SAVE_INTERVAL = 60  # sekunder mellan skrivningar till flash/SD
 SAMPLE_RATE = 24000
 SAMPLE_WIDTH = 2
 CHANNELS = 1
@@ -123,6 +125,20 @@ def _read_json(path: Path) -> dict[str, Any]:
         _LOGGER.warning("Kunde inte läsa %s: %s", path, err)
         return {}
     return raw if isinstance(raw, dict) else {}
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write via a temp file in the same directory so a crash never truncates JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def load_overrides(options: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -407,6 +423,8 @@ class KokoroEngine:
         self.hits = 0
         self.misses = 0
         self.last: dict[str, float] = {}
+        self._stats_saved_at = 0.0
+        self._load_stats()
         self._tts: Any = None
         self._manifest: dict[str, Any] = {}
         self.revision = ""
@@ -662,10 +680,9 @@ class KokoroEngine:
                 overrides[key] = {"value": value, "base": options[key]}
         self.settings = settings
         try:
-            SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            SETTINGS_FILE.write_text(
+            _atomic_write_text(
+                SETTINGS_FILE,
                 json.dumps({"overrides": overrides}, indent=2, ensure_ascii=False),
-                encoding="utf-8",
             )
         except OSError as err:
             _LOGGER.warning("Kunde inte spara inställningar till disk: %s", err)
@@ -716,9 +733,37 @@ class KokoroEngine:
             self.hits = 0
             self.misses = 0
             self.last = {}
+            self._save_stats(force=True)
             release_memory()
         _LOGGER.info("TTS-cachen tömd (%d filer)", removed)
         return {"removed": removed}
+
+    def _load_stats(self) -> None:
+        raw = _read_json(STATS_FILE)
+        try:
+            self.hits = max(0, int(raw.get("hits", 0)))
+            self.misses = max(0, int(raw.get("misses", 0)))
+        except (TypeError, ValueError):
+            self.hits = self.misses = 0
+        last = raw.get("last")
+        self.last = last if isinstance(last, dict) else {}
+
+    def _save_stats(self, force: bool = False) -> None:
+        """Persist counters, throttled to avoid wearing flash/SD cards."""
+        now = time.monotonic()
+        if not force and now - self._stats_saved_at < STATS_SAVE_INTERVAL:
+            return
+        self._stats_saved_at = now
+        try:
+            _atomic_write_text(
+                STATS_FILE,
+                json.dumps(
+                    {"hits": self.hits, "misses": self.misses, "last": self.last},
+                    ensure_ascii=False,
+                ),
+            )
+        except OSError as err:
+            _LOGGER.warning("Kunde inte spara statistik: %s", err)
 
     def stats(self) -> dict[str, Any]:
         sizes = []
@@ -776,6 +821,7 @@ class KokoroEngine:
             pcm = self._cache_read(path)
             if pcm is not None:
                 self.hits += 1
+                self._save_stats()
                 _LOGGER.info("Syntes: %d tecken från cache", len(chunk))
                 parts.append(trim_silence(pcm))
                 continue
@@ -788,6 +834,7 @@ class KokoroEngine:
                 pcm = self._cache_read(path)
                 if pcm is not None:
                     self.hits += 1
+                    self._save_stats()
                     _LOGGER.info("Syntes: %d tecken från cache", len(chunk))
                     parts.append(trim_silence(pcm))
                     continue
@@ -807,6 +854,7 @@ class KokoroEngine:
                 )
                 self.misses += 1
                 self.last = {"seconds": round(took, 1), "rtf": round(rtf, 2)}
+                self._save_stats()
                 parts.append(trimmed)
             finally:
                 self._lock.release()
