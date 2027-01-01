@@ -337,3 +337,39 @@ def test_synth_error_reports_wyoming_error(monkeypatch):
     asyncio.run(handler.handle_event(Synthesize(text="Hej.").event()))
     errors = [e for e in events if e.type == "error"]
     assert errors and "syntesfel" in errors[0].data.get("text", "")
+
+
+def test_health_watchdog_status_codes():
+    engine = SimpleNamespace(status="loading", progress="Konverterar...", error=None)
+    client = k.create_app(engine).test_client()
+    resp = client.get("/health")
+    assert resp.status_code == 200  # lång första export får inte starta om add-onet
+    assert resp.get_json()["status"] == "loading"
+
+    engine.status = "ready"
+    assert client.get("/health").status_code == 200
+
+    engine.status, engine.error = "error", "modell saknas"
+    resp = client.get("/health")
+    assert resp.status_code == 503
+    assert resp.get_json()["error"] == "modell saknas"
+
+
+def test_pronunciation_can_be_changed_in_panel():
+    k.OPTIONS_FILE.write_text(json.dumps({"pronunciation": ["Skövde=Sjövde"]}))
+    engine = k.KokoroEngine(k.load_settings())
+    engine.update_settings(
+        {**engine.settings, "pronunciation": "Skövde=Skevde\nKronoberg=Kronnobärj"}
+    )
+    assert k.load_settings()["pronunciation"] == [
+        "Skövde=Skevde",
+        "Kronoberg=Kronnobärj",
+    ]
+    # Ändring i HA-konfigurationen återställer panelöverskrivningen
+    k.OPTIONS_FILE.write_text(json.dumps({"pronunciation": ["Skövde=Annat"]}))
+    assert k.load_settings()["pronunciation"] == ["Skövde=Annat"]
+
+
+def test_prewarm_rejects_empty_text():
+    client = k.create_app(SimpleNamespace(status="ready")).test_client()
+    assert client.post("/prewarm", json={"text": "   "}).status_code == 400

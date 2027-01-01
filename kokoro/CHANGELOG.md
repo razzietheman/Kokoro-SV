@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3
+
+- Watchdog använder nu `http://[HOST]:[PORT:8099]/health`: `loading` ger 200 (så första ONNX-exporten inte avbryts), `error` ger 503 och HA startar om add-onet.
+- Webbpanelen har nu **Förvärm fraser** (fyller cachen med vanliga Assist-fraser för vald röst/tempo) och ett fält för egna uttal (`pronunciation`), som gäller direkt utan omstart.
+- `/prewarm` validerar tom text och loggar fel i bakgrundstråden.
+- Nytt integrationstest som kör riktiga Wyoming-events över TCP (Describe, Synthesize och strömning).
+
 ## 1.1.2
 
 - Syntesen av första meningen startar nu parallellt med plinget i stället för efter, vilket döljer den första syntestiden bakom plinget och gör uppläsningen snabbare att komma igång.

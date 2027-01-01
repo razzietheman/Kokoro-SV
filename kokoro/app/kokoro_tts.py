@@ -95,7 +95,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "pronunciation": [],
 }
 # Only the add-on configuration can set these.
-CONFIG_ONLY = ("torch_threads", "voices_repo", "pronunciation")
+CONFIG_ONLY = ("torch_threads", "voices_repo")
 MAX_TEXT = 5000
 # Optional per-call override: "[röst=Klara tempo=0.9] God natt."
 CALL_TAG = re.compile(r"^\s*\[((?:\s*(?:röst|tempo)=[^\s\]]+)+)\s*\]\s*", re.I)
@@ -627,9 +627,18 @@ class KokoroEngine:
             "night_end",
             "night_volume",
             "night_chime",
+            "pronunciation",
         ):
             if key in changes:
                 settings[key] = changes[key]
+        pron = settings.get("pronunciation")
+        if isinstance(pron, str):
+            pron = pron.splitlines()
+        settings["pronunciation"] = (
+            [str(item).strip() for item in pron if str(item).strip()][:200]
+            if isinstance(pron, (list, tuple))
+            else []
+        )
         settings["speed"] = _clamp(settings["speed"], 0.5, 2.0, 1.0)
         settings["sentence_silence"] = _clamp(settings["sentence_silence"], 0.0, 1.0, 0.12)
         settings["addon_controls_voice"] = _as_bool(settings["addon_controls_voice"], True)
@@ -1092,9 +1101,18 @@ def create_app(engine: KokoroEngine) -> Flask:
 
     @app.get("/health")
     def health() -> Any:
-        if engine.status != "ready":
-            return jsonify({"ok": False, "status": engine.status, "progress": engine.progress}), 503
-        return jsonify({"ok": True, "status": "ready"})
+        # HA:s HTTP-watchdog startar om add-onet vid 503. "loading" måste ge 200
+        # så att första ONNX-konverteringen inte avbryts.
+        if engine.status == "error":
+            return jsonify(
+                {
+                    "ok": False,
+                    "status": engine.status,
+                    "progress": engine.progress,
+                    "error": engine.error,
+                }
+            ), 503
+        return jsonify({"ok": True, "status": engine.status, "progress": engine.progress})
 
     @app.get("/api/status")
     def api_status() -> Any:
@@ -1166,20 +1184,25 @@ def create_app(engine: KokoroEngine) -> Flask:
             return jsonify({"ok": False, "error": engine.progress}), 503
         body = request.get_json(silent=True) or {}
         text = str(body.get("text") or "")
+        if not text.strip():
+            return jsonify({"ok": False, "error": "Ingen text att förvärma"}), 400
 
         def work() -> None:
-            rest, voice, speed = split_call_tag(text)
-            first = True
-            for sentence in SENTENCE_END.split(rest):
-                for part in lead_parts(sentence, first):
-                    if clean_text(part):
-                        result = engine.synthesize_pcm(
-                            part, voice, speed, blocking=False
-                        )
-                        if result is None:
-                            _LOGGER.info("Förvärmning hoppades över: syntes pågår")
-                            return
-                        first = False
+            try:
+                rest, voice, speed = split_call_tag(text)
+                first = True
+                for sentence in SENTENCE_END.split(rest):
+                    for part in lead_parts(sentence, first):
+                        if clean_text(part):
+                            result = engine.synthesize_pcm(
+                                part, voice, speed, blocking=False
+                            )
+                            if result is None:
+                                _LOGGER.info("Förvärmning hoppades över: syntes pågår")
+                                return
+                            first = False
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Förvärmning misslyckades")
 
         threading.Thread(target=work, daemon=True).start()
         return jsonify({"ok": True}), 202
@@ -1479,8 +1502,17 @@ applyTheme();
       </div>
     </div>
 
+    <div class="group">
+      <h3>Uttal</h3>
+      <label class="col">Egna uttal (en rad per ord, <code>ord=uttal</code>)
+        <textarea id="pronunciation" rows="3" placeholder="Skövde=Sjövde"></textarea>
+      </label>
+      <div class="small muted">Gäller direkt. Cachade meningar med ett annat uttal används inte om.</div>
+    </div>
+
     <div class="row">
       <button onclick="saveSettings()">Spara inställningar</button>
+      <button id="prewarmBtn" class="secondary" onclick="prewarm()">Förvärm fraser</button>
       <button id="clearCacheBtn" class="secondary" onclick="clearCache()">Töm TTS-cache</button>
       <button id="updateModelBtn" class="secondary" onclick="updateModel()">Sök modelluppdatering</button>
     </div>
@@ -1557,6 +1589,7 @@ function loadForm(s) {
   document.getElementById('nightEnd').value = s.night_end;
   document.getElementById('nightVolume').value = s.night_volume;
   document.getElementById('nightChime').checked = !!s.night_chime;
+  document.getElementById('pronunciation').value = (s.pronunciation || []).join('\n');
 }
 
 function syncDisabled() {
@@ -1705,6 +1738,35 @@ async function updateModel() {
   }
 }
 
+async function prewarm() {
+  const msg = document.getElementById('saveMsg');
+  const btn = document.getElementById('prewarmBtn');
+  const phrases = [
+    'God morgon!', 'God dag!', 'God kväll!', 'God natt!',
+    'Jag lyssnar.', 'Vad kan jag hjälpa dig med?',
+    'Jag förstod inte, kan du upprepa?'
+  ];
+  const controlled = document.getElementById('controlVoice').checked;
+  const voice = controlled ? document.getElementById('defaultVoice').value
+                           : document.getElementById('voice').value;
+  const speed = controlled ? document.getElementById('defaultSpeed').value
+                           : document.getElementById('speed').value;
+  const tag = '[röst=' + voice + ' tempo=' + speed + '] ';
+  btn.disabled = true;
+  try {
+    await api('/prewarm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: tag + phrases.join(' ') })
+    });
+    msg.textContent = 'Förvärmning av ' + phrases.length + ' vanliga fraser startad i bakgrunden.';
+  } catch (e) {
+    msg.textContent = 'Kunde inte förvärma: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function clearCache() {
   const msg = document.getElementById('saveMsg');
   const btn = document.getElementById('clearCacheBtn');
@@ -1738,7 +1800,8 @@ async function saveSettings() {
         night_start: document.getElementById('nightStart').value,
         night_end: document.getElementById('nightEnd').value,
         night_volume: parseFloat(document.getElementById('nightVolume').value),
-        night_chime: document.getElementById('nightChime').checked
+        night_chime: document.getElementById('nightChime').checked,
+        pronunciation: document.getElementById('pronunciation').value
       })
     });
     msg.textContent = 'Sparat! Gäller direkt (röständring nås av HA inom ca 30 s).';

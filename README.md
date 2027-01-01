@@ -1,6 +1,6 @@
 # Kokoro SV TTS – lokalt svenskt tal för Home Assistant
 
-![Version](https://img.shields.io/badge/version-1.1.2-blue)
+![Version](https://img.shields.io/badge/version-1.1.3-blue)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Add--on-41BDF5)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![100% local](https://img.shields.io/badge/100%25-local-success)
@@ -95,9 +95,10 @@ Röststyrning kräver separat STT (t.ex. Faster-Whisper) – Kokoro är enbart T
   (Följ HA / Blått / Mörkt / Ljust; valet sparas i webbläsaren).
 - **Testa en svensk röst**: skriv text, välj röst och testhastighet, klicka **Lyssna**.
 - **Standardinställningar för Home Assistant**: standardröst, paus mellan meningar, standardtempo,
-  vem som styr Assist-rösten, pling och nattläge. Ändringar gäller direkt (HA läser om rösten inom ~30 s).
-- **Åtgärdsknappar**: **Spara inställningar**, **Töm TTS-cache** (med bekräftelse) och
-  **Sök modelluppdatering** (visar förlopp och laddar om modellen endast om filerna ändrats).
+  vem som styr Assist-rösten, pling, nattläge och egna uttal. Ändringar gäller direkt (HA läser om rösten inom ~30 s).
+- **Åtgärdsknappar**: **Spara inställningar**, **Förvärm fraser** (fyller cachen med vanliga Assist-fraser
+  för vald röst/tempo), **Töm TTS-cache** (med bekräftelse) och **Sök modelluppdatering**
+  (visar förlopp och laddar om modellen endast om filerna ändrats).
 - **Prestanda**: uppdateras automatiskt var 5:e sekund.
 
 ## Inställningar
@@ -121,7 +122,7 @@ nyckel i HA-konfigurationen).
 | `torch_threads` | `4` | Antal CPU-trådar för ONNX Runtime (kräver omstart) |
 | `voices_repo` | `Joakim/kokoro-sv-voices` | Hugging Face-repo med röster/vikter (kräver omstart) |
 | `log_level` | `info` | Loggnivå |
-| `pronunciation` | `[]` | Uttalslista, en rad per ord: `ord=uttal` (kräver omstart) |
+| `pronunciation` | `[]` | Uttalslista, en rad per ord: `ord=uttal` (kan även ändras i panelen) |
 
 ### Röst, tempo och uttal per anrop
 
