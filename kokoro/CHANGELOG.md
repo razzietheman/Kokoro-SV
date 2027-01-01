@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.6
+
+- Förvärmar automatiskt vanliga Assist-fraser i cachen i bakgrunden när modellen blir redo vid start och efter modelluppdatering, så första uppläsningen efter omstart blir snabb.
+- Knapparna i panelen ligger nu i ett jämnt 2×2-rutnät, så «Sök modelluppdatering» inte hamnar ensam på en egen rad.
+- `/api/status` exponerar fraslistan som panelen använder för förvärmning (en gemensam källa).
+
 ## 1.1.5
 
 - Fixar trasig webbpanel i 1.1.3/1.1.4: Python tolkade `\n` i `loadForm()` som ett riktigt radbrytningstecken i JavaScript-strängen, vilket gav syntaxfel och gjorde att hela panelens script inte kördes.

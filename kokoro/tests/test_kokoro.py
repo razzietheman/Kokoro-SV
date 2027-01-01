@@ -191,6 +191,7 @@ def test_model_update_reloads_only_on_change(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "_download", download)
     monkeypatch.setattr(engine, "_repo_online", lambda repo: True)
     monkeypatch.setattr(engine, "_build_tts", lambda repo, voice, revision, online: built.append(voice) or SimpleNamespace(root=None, name="ny"))
+    monkeypatch.setattr(engine, "start_prewarm", lambda: None)
 
     engine.revision = engine._sync_files("r", True)[1]
     before = engine._cache_path("Hej", "Stina", 1.0)
@@ -424,3 +425,50 @@ def test_ui_javascript_is_valid():
     assert len(scripts) == 2
     for js in scripts:
         esprima.parseScript(js)
+    assert '.actions { display: grid;' in html
+    assert 'class="actions"' in html
+
+
+def test_prewarm_work_fills_cache(tmp_path):
+    engine = k.KokoroEngine({**k.DEFAULT_SETTINGS, "speed": 1.0})
+    engine.cache_dir = tmp_path / "tts-cache"
+    engine.status = "ready"
+    calls = []
+    audio = np.zeros(k.SAMPLE_RATE // 2, dtype=np.float32) + 0.1
+    engine._tts = SimpleNamespace(
+        synthesize=lambda text, voice="Stina", speed=1.0: (
+            calls.append((text, voice, speed)) or audio
+        )
+    )
+    engine._prewarm_work("God morgon! God natt!", "Stina", 1.0)
+    assert calls == [("God morgon!", "Stina", 1.0), ("God natt!", "Stina", 1.0)]
+    assert len(list(engine.cache_dir.glob("*.pcm"))) == 2
+
+
+def test_prewarm_skips_while_synthesis_is_busy(tmp_path):
+    engine = k.KokoroEngine(k.DEFAULT_SETTINGS)
+    engine.cache_dir = tmp_path / "tts-cache"
+    engine.status = "ready"
+    engine._tts = SimpleNamespace(
+        synthesize=lambda *a, **kw: np.zeros(10, dtype=np.float32)
+    )
+    with engine._lock:
+        engine._prewarm_work("God morgon!", "Stina", 1.0)
+    assert list(engine.cache_dir.glob("*.pcm")) == []
+
+
+def test_load_starts_startup_prewarm(monkeypatch, tmp_path):
+    started = []
+    engine = k.KokoroEngine(k.load_settings())
+    monkeypatch.setattr(engine, "_repo_online", lambda repo: False)
+    monkeypatch.setattr(engine, "_sync_files", lambda repo, online: ({}, "rev"))
+    monkeypatch.setattr(
+        engine,
+        "_build_tts",
+        lambda *a: SimpleNamespace(root=tmp_path / "onnx", name="ny"),
+    )
+    monkeypatch.setattr(engine, "_remove_old_exports", lambda root: None)
+    monkeypatch.setattr(engine, "start_prewarm", lambda: started.append(True))
+    engine._load()
+    assert engine.status == "ready"
+    assert started == [True]

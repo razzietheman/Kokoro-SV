@@ -178,6 +178,16 @@ FALLBACK_VOICES = [
     "Alice", "Anton", "Björn", "Ebba", "Elsa", "Greta",
     "Klara", "Lars", "Nils", "Oskar", "Stina", "Viktor",
 ]
+# Vanliga Assist-fraser som förvärms i cachen vid start och modelluppdatering.
+PREWARM_PHRASES = [
+    "God morgon!",
+    "God dag!",
+    "God kväll!",
+    "God natt!",
+    "Jag lyssnar.",
+    "Vad kan jag hjälpa dig med?",
+    "Jag förstod inte, kan du upprepa?",
+]
 
 
 def _clamp(value: float, low: float, high: float, default: float) -> float:
@@ -488,11 +498,41 @@ class KokoroEngine:
                 mem.get("rss_peak_mb"),
                 mem.get("pss_mb"),
             )
+            self.start_prewarm()
         except Exception as err:  # noqa: BLE001
             self.status = "error"
             self.error = str(err)
             self.progress = f"Fel vid modellladdning: {err}"
             _LOGGER.exception("Kunde inte ladda Kokoro-modellen")
+
+    def start_prewarm(self) -> None:
+        """Fill the cache with common phrases in the background, without blocking requests."""
+        text = " ".join(PREWARM_PHRASES)
+        voice = str(self.settings["default_voice"])
+        speed = self.settings["speed"]
+        threading.Thread(
+            target=self._prewarm_work,
+            args=(text, voice, speed),
+            daemon=True,
+            name="kokoro-prewarm",
+        ).start()
+
+    def _prewarm_work(self, text: str, voice: str | None, speed: float | None) -> None:
+        try:
+            text, tag_voice, tag_speed = split_call_tag(text)
+            voice, speed = tag_voice or voice, tag_speed or speed
+            first = True
+            for sentence in SENTENCE_END.split(text):
+                for part in lead_parts(sentence, first):
+                    if not clean_text(part):
+                        continue
+                    result = self.synthesize_pcm(part, voice, speed, blocking=False)
+                    if result is None:
+                        _LOGGER.info("Förvärmning hoppades över: syntes pågår")
+                        return
+                    first = False
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Förvärmning misslyckades")
 
     def _repo_online(self, repo: str) -> bool:
         try:
@@ -624,6 +664,7 @@ class KokoroEngine:
                         self.settings["default_voice"] = voice
                     self._remove_old_exports(tts.root)
                     release_memory()
+                    self.start_prewarm()
                     message = "Ny modell hämtad och inläst."
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Modelluppdateringen misslyckades")
@@ -1178,6 +1219,7 @@ def create_app(engine: KokoroEngine) -> Flask:
                 "stats": engine.stats(),
                 "sample_rate": SAMPLE_RATE,
                 "wyoming_port": WYOMING_PORT,
+                "prewarm_phrases": PREWARM_PHRASES,
             }
         )
 
@@ -1235,24 +1277,9 @@ def create_app(engine: KokoroEngine) -> Flask:
         if not text.strip():
             return jsonify({"ok": False, "error": "Ingen text att förvärma"}), 400
 
-        def work() -> None:
-            try:
-                rest, voice, speed = split_call_tag(text)
-                first = True
-                for sentence in SENTENCE_END.split(rest):
-                    for part in lead_parts(sentence, first):
-                        if clean_text(part):
-                            result = engine.synthesize_pcm(
-                                part, voice, speed, blocking=False
-                            )
-                            if result is None:
-                                _LOGGER.info("Förvärmning hoppades över: syntes pågår")
-                                return
-                            first = False
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("Förvärmning misslyckades")
-
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(
+            target=engine._prewarm_work, args=(text, None, None), daemon=True
+        ).start()
         return jsonify({"ok": True}), 202
 
     @app.post("/v1/audio/speech")
@@ -1347,6 +1374,8 @@ UI_HTML = """<!doctype html>
           border: 1px solid var(--border); border-radius: 12px;
           padding: 18px 20px; margin: 16px 0; }
   .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 420px) { .actions { grid-template-columns: 1fr; } }
   .col { display: flex; flex-direction: column; gap: 6px; }
   button { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 8px;
            padding: 9px 16px; font-weight: 600; cursor: pointer; }
@@ -1558,7 +1587,7 @@ applyTheme();
       <div class="small muted">Gäller direkt. Cachade meningar med ett annat uttal används inte om.</div>
     </div>
 
-    <div class="row">
+    <div class="actions">
       <button onclick="saveSettings()">Spara inställningar</button>
       <button id="prewarmBtn" class="secondary" onclick="prewarm()">Förvärm fraser</button>
       <button id="clearCacheBtn" class="secondary" onclick="clearCache()">Töm TTS-cache</button>
@@ -1623,6 +1652,11 @@ function setOptions(sel, voices, selected) {
 
 let currentVoices = [];
 let formLoaded = false;
+let prewarmPhrases = [
+  'God morgon!', 'God dag!', 'God kväll!', 'God natt!',
+  'Jag lyssnar.', 'Vad kan jag hjälpa dig med?',
+  'Jag förstod inte, kan du upprepa?'
+];
 
 function loadForm(s) {
   document.getElementById('speed').value = s.speed;
@@ -1711,6 +1745,9 @@ async function refresh() {
     document.getElementById('haPort').textContent = data.wyoming_port;
 
     currentVoices = data.voices || [];
+    if (Array.isArray(data.prewarm_phrases) && data.prewarm_phrases.length) {
+      prewarmPhrases = data.prewarm_phrases;
+    }
     const names = currentVoices.map(v => v.name);
     const voiceSel = document.getElementById('voice');
     const defSel = document.getElementById('defaultVoice');
@@ -1789,11 +1826,7 @@ async function updateModel() {
 async function prewarm() {
   const msg = document.getElementById('saveMsg');
   const btn = document.getElementById('prewarmBtn');
-  const phrases = [
-    'God morgon!', 'God dag!', 'God kväll!', 'God natt!',
-    'Jag lyssnar.', 'Vad kan jag hjälpa dig med?',
-    'Jag förstod inte, kan du upprepa?'
-  ];
+  const phrases = prewarmPhrases;
   const controlled = document.getElementById('controlVoice').checked;
   const voice = controlled ? document.getElementById('defaultVoice').value
                            : document.getElementById('voice').value;
