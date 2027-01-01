@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.7
+
+- Förvärmning (automatisk vid start/modelluppdatering och via knappen) räknas inte längre som cacheträffar/missar i panelen. Tidigare visades «0 av 8» direkt efter varje uppdatering eftersom de förvärmda fraserna syntetiserades första gången.
+- Statistiken i `/data/tts-stats.json` tvingas nu skrivas till disk även vid `SIGTERM` (när HA stoppar containern för en uppdatering), så träffar/missar från det senaste minutet inte går förlorade av 1-minutersintervallen.
+
 ## 1.1.6
 
 - Förvärmar automatiskt vanliga Assist-fraser i cachen i bakgrunden när modellen blir redo vid start och efter modelluppdatering, så första uppläsningen efter omstart blir snabb.

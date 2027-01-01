@@ -443,6 +443,9 @@ def test_prewarm_work_fills_cache(tmp_path):
     engine._prewarm_work("God morgon! God natt!", "Stina", 1.0)
     assert calls == [("God morgon!", "Stina", 1.0), ("God natt!", "Stina", 1.0)]
     assert len(list(engine.cache_dir.glob("*.pcm"))) == 2
+    # Förvärmningen räknas inte som användarens cacheträffar/missar
+    assert (engine.hits, engine.misses) == (0, 0)
+    assert k.STATS_FILE.exists() is False
 
 
 def test_prewarm_skips_while_synthesis_is_busy(tmp_path):
@@ -472,3 +475,26 @@ def test_load_starts_startup_prewarm(monkeypatch, tmp_path):
     engine._load()
     assert engine.status == "ready"
     assert started == [True]
+
+
+def test_shutdown_sigterm_flushes_throttled_stats(monkeypatch):
+    import signal
+
+    engine = k.KokoroEngine(k.DEFAULT_SETTINGS)
+    engine.hits, engine.misses = 4, 2
+    engine._save_stats(force=True)
+    # Nya träffar inom 1-minutersintervallet hann inte skrivas till disk
+    engine.hits = 9
+    engine.misses = 3
+    assert json.loads(k.STATS_FILE.read_text())["hits"] == 4
+
+    import atexit
+
+    handlers = {}
+    monkeypatch.setattr(signal, "signal", lambda sig, fn: handlers.setdefault(sig, fn))
+    atexit.unregister(k.install_shutdown_stats_flush(engine))
+    with pytest.raises(SystemExit):
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+    restored = k.KokoroEngine(k.DEFAULT_SETTINGS)
+    assert (restored.hits, restored.misses) == (9, 3)

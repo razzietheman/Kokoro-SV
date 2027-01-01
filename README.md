@@ -1,6 +1,6 @@
 # Kokoro SV TTS – lokalt svenskt tal för Home Assistant
 
-![Version](https://img.shields.io/badge/version-1.1.6-blue)
+![Version](https://img.shields.io/badge/version-1.1.7-blue)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Add--on-41BDF5)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![100% local](https://img.shields.io/badge/100%25-local-success)
@@ -100,7 +100,7 @@ Röststyrning kräver separat STT (t.ex. Faster-Whisper) – Kokoro är enbart T
   Assist-fraser för vald röst/tempo; samma fraser förvärms automatiskt i bakgrunden vid start och
   modelluppdatering), **Töm TTS-cache** (med bekräftelse) och **Sök modelluppdatering**
   (visar förlopp och laddar om modellen endast om filerna ändrats).
-- **Prestanda**: uppdateras automatiskt var 5:e sekund; cacheträffar/missar och senaste syntestid sparas även över omstartar.
+- **Prestanda**: uppdateras automatiskt var 5:e sekund; cacheträffar/missar och senaste syntestid sparas även över omstartar (skrivs även vid `SIGTERM`). Förvärmning i bakgrunden räknas inte som träffar/missar.
 
 ## Inställningar
 

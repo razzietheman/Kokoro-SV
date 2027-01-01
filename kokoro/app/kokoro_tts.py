@@ -526,7 +526,9 @@ class KokoroEngine:
                 for part in lead_parts(sentence, first):
                     if not clean_text(part):
                         continue
-                    result = self.synthesize_pcm(part, voice, speed, blocking=False)
+                    result = self.synthesize_pcm(
+                        part, voice, speed, blocking=False, count_stats=False
+                    )
                     if result is None:
                         _LOGGER.info("Förvärmning hoppades över: syntes pågår")
                         return
@@ -835,6 +837,7 @@ class KokoroEngine:
         speed: float | None = None,
         *,
         blocking: bool = True,
+        count_stats: bool = True,
     ) -> bytes | None:
         text, tag_voice, tag_speed = split_call_tag(text)
         voice, speed = tag_voice or voice, tag_speed or speed
@@ -861,8 +864,9 @@ class KokoroEngine:
             path = self._cache_path(chunk, chosen, spd)
             pcm = self._cache_read(path)
             if pcm is not None:
-                self.hits += 1
-                self._save_stats()
+                if count_stats:
+                    self.hits += 1
+                    self._save_stats()
                 _LOGGER.info("Syntes: %d tecken från cache", len(chunk))
                 parts.append(trim_silence(pcm))
                 continue
@@ -874,8 +878,9 @@ class KokoroEngine:
                 # Re-check cache: another thread may have synthesized this chunk.
                 pcm = self._cache_read(path)
                 if pcm is not None:
-                    self.hits += 1
-                    self._save_stats()
+                    if count_stats:
+                        self.hits += 1
+                        self._save_stats()
                     _LOGGER.info("Syntes: %d tecken från cache", len(chunk))
                     parts.append(trim_silence(pcm))
                     continue
@@ -893,9 +898,10 @@ class KokoroEngine:
                     "Syntes: %d tecken, %.1f s ljud på %.1f s (RTF %.2f)",
                     len(chunk), length, took, rtf,
                 )
-                self.misses += 1
-                self.last = {"seconds": round(took, 1), "rtf": round(rtf, 2)}
-                self._save_stats()
+                if count_stats:
+                    self.misses += 1
+                    self.last = {"seconds": round(took, 1), "rtf": round(rtf, 2)}
+                    self._save_stats()
                 parts.append(trimmed)
             finally:
                 self._lock.release()
@@ -1929,8 +1935,28 @@ _werkzeug.addFilter(_QuietWerkzeug())
 logging.getLogger("waitress").addFilter(_QuietStatus())
 
 
+def install_shutdown_stats_flush(engine: KokoroEngine) -> Any:
+    """Flush throttled cache counters when HA stops the container for an update."""
+    import atexit
+    import signal
+
+    def flush(*_args: Any) -> None:
+        engine._save_stats(force=True)
+
+    atexit.register(flush)
+    try:
+        signal.signal(
+            signal.SIGTERM,
+            lambda signum, frame: (flush(), sys.exit(0)),
+        )
+    except ValueError:  # called outside the main thread (e.g. in tests)
+        pass
+    return flush
+
+
 async def run() -> None:
     engine = KokoroEngine(load_settings())
+    install_shutdown_stats_flush(engine)
     engine.start_loading()
 
     app = create_app(engine)
