@@ -367,9 +367,15 @@ def test_pronunciation_can_be_changed_in_panel():
         "Skövde=Skevde",
         "Kronoberg=Kronnobärj",
     ]
-    # Ändring i HA-konfigurationen återställer panelöverskrivningen
+    # Ändringar i panelstyrda fält (PANEL_KEYS) ska inte skrivas över av options.json
     k.OPTIONS_FILE.write_text(json.dumps({"pronunciation": ["Skövde=Annat"]}))
-    assert k.load_settings()["pronunciation"] == ["Skövde=Annat"]
+    assert k.load_settings()["pronunciation"] == [
+        "Skövde=Skevde",
+        "Kronoberg=Kronnobärj",
+    ]
+    # CONFIG_ONLY-nycklar styrs fortfarande av HA-konfigurationen
+    k.OPTIONS_FILE.write_text(json.dumps({"torch_threads": 2}))
+    assert k.load_settings()["torch_threads"] == 2
 
 
 def test_prewarm_rejects_empty_text():
