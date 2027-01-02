@@ -98,6 +98,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 # Only the add-on configuration can set these.
 CONFIG_ONLY = ("torch_threads", "voices_repo")
+# Settings owned by the web UI even after removing duplicates from config.yaml.
+PANEL_KEYS = (
+    "default_voice",
+    "speed",
+    "sentence_silence",
+    "addon_controls_voice",
+    "chime",
+    "chime_volume",
+    "night_mode",
+    "night_start",
+    "night_end",
+    "night_volume",
+    "night_chime",
+    "pronunciation",
+)
 MAX_TEXT = 5000
 # Optional per-call override: "[röst=Klara tempo=0.9] God natt."
 CALL_TAG = re.compile(r"^\s*\[((?:\s*(?:röst|tempo)=[^\s\]]+)+)\s*\]\s*", re.I)
@@ -142,31 +157,32 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 def load_overrides(options: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Panel changes as {key: {"value": ..., "base": option value at save time}}.
+    """Panel changes as {key: {"value": ..., "base": ...}}.
 
-    An override is dropped once the add-on configuration has changed that key.
+    Panel-owned keys stay authoritative even after removing duplicates from
+    config.yaml; CONFIG_ONLY keys always come from add-on options.
     """
     raw = _read_json(SETTINGS_FILE)
     if "overrides" not in raw:  # format before 1.0.23: every setting was saved
         raw = {
             "overrides": {
-                k: {"value": v, "base": options[k]}
+                k: {"value": v, "base": options.get(k)}
                 for k, v in raw.items()
-                if k in options and k not in CONFIG_ONLY and v != options[k]
+                if k in PANEL_KEYS and k not in CONFIG_ONLY and v != options.get(k)
             }
         }
     overrides = raw.get("overrides")
     if not isinstance(overrides, dict):
         return {}
-    return {
-        key: item
-        for key, item in overrides.items()
-        if isinstance(item, dict)
-        and key in options
-        and key not in CONFIG_ONLY
-        and item.get("base") == options[key]
-        and "value" in item
-    }
+    result: dict[str, dict[str, Any]] = {}
+    for key, item in overrides.items():
+        if not isinstance(item, dict) or key in CONFIG_ONLY or "value" not in item:
+            continue
+        if key in PANEL_KEYS:
+            result[key] = item
+        elif key in options and item.get("base") == options[key]:
+            result[key] = item
+    return result
 
 
 def load_options() -> dict[str, Any]:
@@ -174,6 +190,8 @@ def load_options() -> dict[str, Any]:
     raw = _read_json(OPTIONS_FILE)
     options.update({k: raw[k] for k in DEFAULT_SETTINGS if raw.get(k) is not None})
     return options
+
+
 FALLBACK_VOICES = [
     "Alice", "Anton", "Björn", "Ebba", "Elsa", "Greta",
     "Klara", "Lars", "Nils", "Oskar", "Stina", "Viktor",
@@ -676,20 +694,7 @@ class KokoroEngine:
 
     def update_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
         settings = dict(self.settings)
-        for key in (
-            "default_voice",
-            "speed",
-            "sentence_silence",
-            "addon_controls_voice",
-            "chime",
-            "chime_volume",
-            "night_mode",
-            "night_start",
-            "night_end",
-            "night_volume",
-            "night_chime",
-            "pronunciation",
-        ):
+        for key in PANEL_KEYS:
             if key in changes:
                 settings[key] = changes[key]
         pron = settings.get("pronunciation")
@@ -717,10 +722,11 @@ class KokoroEngine:
         for key, value in settings.items():
             if key in CONFIG_ONLY or value == self.settings.get(key):
                 continue
-            if value == options[key]:
+            base = options.get(key)
+            if key in options and value == base:
                 overrides.pop(key, None)
             else:
-                overrides[key] = {"value": value, "base": options[key]}
+                overrides[key] = {"value": value, "base": base}
         self.settings = settings
         try:
             _atomic_write_text(
@@ -1462,7 +1468,7 @@ function parseColor(value) {
     if (h.length === 3) h = h.split('').map(c => c + c).join('');
     return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
   }
-  m = /^rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i.exec(value);
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(value);
   return m ? [+m[1], +m[2], +m[3]] : null;
 }
 function brightness(rgb) { return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255; }

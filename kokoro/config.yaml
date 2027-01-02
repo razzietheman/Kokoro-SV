@@ -25,38 +25,11 @@ ports_description:
 webui: http://[HOST]:[PORT:8099]
 watchdog: http://[HOST]:[PORT:8099]/health
 options:
-  default_voice: Stina
-  addon_controls_voice: true
-  chime: true
-  chime_volume: 0.5
-  night_mode: false
-  night_start: "22:00"
-  night_end: "07:00"
-  night_volume: 0.4
-  night_chime: false
-  speed: 1.0
-  sentence_silence: 0.12
   torch_threads: 4
   voices_repo: Joakim/kokoro-sv-voices
-  log_level: info
-  pronunciation: []
 schema:
-  default_voice: str
-  addon_controls_voice: bool
-  chime: bool
-  chime_volume: float
-  night_mode: bool
-  night_start: str
-  night_end: str
-  night_volume: float
-  night_chime: bool
-  speed: float
-  sentence_silence: float
   torch_threads: int
   voices_repo: str
-  log_level: str
-  pronunciation:
-    - str
 environment:
   HF_HOME: /data/hf-cache
   TORCH_HOME: /data/torch-cache
