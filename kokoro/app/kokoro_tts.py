@@ -1468,7 +1468,7 @@ function parseColor(value) {
     if (h.length === 3) h = h.split('').map(c => c + c).join('');
     return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
   }
-  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(value);
+  m = /^rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i.exec(value);
   return m ? [+m[1], +m[2], +m[3]] : null;
 }
 function brightness(rgb) { return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255; }
