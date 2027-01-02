@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.8
+
+- Webbpanel: etiketten för egna uttal håller ihop på en rad, och «Pling även på natten» visas ovanför nattvolymen.
+
 ## 1.1.7
 
 - Förvärmning (automatisk vid start/modelluppdatering och via knappen) räknas inte längre som cacheträffar/missar i panelen. Tidigare visades «0 av 8» direkt efter varje uppdatering eftersom de förvärmda fraserna syntetiserades första gången.

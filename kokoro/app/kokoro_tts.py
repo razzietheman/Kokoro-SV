@@ -1578,16 +1578,16 @@ applyTheme();
           <label class="col">Från <input id="nightStart" type="time" /></label>
           <label class="col">Till <input id="nightEnd" type="time" /></label>
         </div>
+        <label class="check"><input id="nightChime" type="checkbox" /> <span>Pling även på natten</span></label>
         <label class="col">Volym på natten
           <input id="nightVolume" type="range" min="0.05" max="1" step="0.05" value="0.4" />
         </label>
-        <label class="check"><input id="nightChime" type="checkbox" /> <span>Pling även på natten</span></label>
       </div>
     </div>
 
     <div class="group">
       <h3>Uttal</h3>
-      <label class="col">Egna uttal (en rad per ord, <code>ord=uttal</code>)
+      <label class="col"><span>Egna uttal (en rad per ord, <code>ord=uttal</code>)</span>
         <textarea id="pronunciation" rows="3" placeholder="Skövde=Sjövde"></textarea>
       </label>
       <div class="small muted">Gäller direkt. Cachade meningar med ett annat uttal används inte om.</div>
